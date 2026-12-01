@@ -117,3 +117,81 @@ def test_provider_explains_denied_or_limited_live_requests(
         style_provider.edit_with_openai(
             Image.new("RGB", (16, 16)), Image.new("L", (16, 16), 255), "Use light oak."
         )
+
+
+def test_studio_rejects_an_unchanged_provider_frame_before_resizing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def respond(request: Request, *, timeout: float) -> BytesIO:
+        body = request.data
+        assert isinstance(body, bytes)
+        mime = BytesParser(policy=default).parsebytes(
+            f"Content-Type: {request.get_header('Content-type')}\r\n\r\n".encode()
+            + body
+        )
+        photo_bytes = next(
+            part.get_payload(decode=True)
+            for part in mime.iter_parts()
+            if part.get_param("name", header="content-disposition") == "image"
+        )
+        assert isinstance(photo_bytes, bytes)
+        return BytesIO(
+            dumps({"data": [{"b64_json": b64encode(photo_bytes).decode()}]}).encode()
+        )
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(style_provider, "urlopen", respond)
+    source = Image.new("RGB", (121, 91), "white")
+    source.paste("black", (3, 4, 44, 50))
+    with pytest.raises(style_provider.UnchangedRoomImage):
+        style_provider.edit_with_openai(
+            source, Image.new("L", source.size, 255), "Recolor", require_change=True
+        )
+
+
+def test_request_keeps_source_first_and_structure_as_aligned_reference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def respond(request: Request, *, timeout: float) -> BytesIO:
+        body = request.data
+        assert isinstance(body, bytes)
+        mime = BytesParser(policy=default).parsebytes(
+            f"Content-Type: {request.get_header('Content-type')}\r\n\r\n".encode()
+            + body
+        )
+        files = [part for part in mime.iter_parts() if part.get_filename()]
+        assert [part.get_filename() for part in files] == [
+            "source.png",
+            "structure.png",
+            "markup.png",
+        ]
+        assert [
+            part.get_param("name", header="content-disposition") for part in files
+        ] == [
+            "image[]",
+            "image[]",
+            "markup",
+        ]
+        reference = files[1].get_payload(decode=True)
+        assert isinstance(reference, bytes)
+        with Image.open(BytesIO(reference)) as image:
+            assert image.size == (1024, 1024)
+            assert image.getpixel((512, 512)) == (0, 128, 128)
+        assert b"trust the source photo" in body
+        with BytesIO() as output:
+            Image.new("RGB", (1024, 1024), "blue").save(output, "PNG")
+            return BytesIO(
+                dumps(
+                    {"data": [{"b64_json": b64encode(output.getvalue()).decode()}]}
+                ).encode()
+            )
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(style_provider, "urlopen", respond)
+    source = Image.new("RGB", (100, 100), "red")
+    style_provider.edit_with_openai(
+        source,
+        Image.new("L", source.size, 255),
+        "Restyle",
+        structure_guide=Image.new("RGB", source.size, "teal"),
+    )

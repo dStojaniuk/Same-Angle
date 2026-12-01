@@ -167,7 +167,7 @@ def _grid(rows: list[FloorRow], width: int, height: int) -> list[PixelPoint] | N
 
 
 def suggest_floor(photo: Image.Image) -> FloorSuggestion:
-    weights = getenv("SAME_ANGLE_FLOOR_MODEL_FILE")
+    weights = getenv("FLOOR_MODEL_FILE")
     if weights:
         try:
             from same_angle.floor_vision import suggest_with_model

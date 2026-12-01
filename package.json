@@ -18,6 +18,7 @@
   "workspaces": ["backend", "frontend"],
   "scripts": {
     "dev": "turbo run dev",
+    "dev:local": "bun scripts/dev-local.mjs",
     "demo": "turbo run demo",
     "format": "turbo run format",
     "format:check": "turbo run format:check",

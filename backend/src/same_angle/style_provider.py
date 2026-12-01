@@ -9,12 +9,18 @@ from uuid import uuid4
 
 from PIL import Image, ImageOps
 
+from same_angle.style import STRUCTURE_GUIDE_INSTRUCTIONS, frame_has_edit
+
 IMAGE_EDIT_URL = "https://api.openai.com/v1/images/edits"
 MODEL = "gpt-image-2.6-sunburst"
 MAX_PROVIDER_BYTES = 32 * 1024 * 1024
 
 
 class StyleProviderError(Exception):
+    pass
+
+
+class UnchangedRoomImage(StyleProviderError):
     pass
 
 
@@ -62,7 +68,14 @@ def style_provider_configured() -> bool:
     return bool(_api_key())
 
 
-def edit_with_openai(original: Image.Image, allowed: Image.Image, prompt: str) -> bytes:
+def edit_with_openai(
+    original: Image.Image,
+    allowed: Image.Image,
+    prompt: str,
+    *,
+    require_change: bool = False,
+    structure_guide: Image.Image | None = None,
+) -> bytes:
     key = _api_key()
     if not key:
         raise StyleProviderError(
@@ -74,16 +87,32 @@ def edit_with_openai(original: Image.Image, allowed: Image.Image, prompt: str) -
         "Edit the exact photo only where the yellow overlay highlights the room. Remove all overlay "
         "color from the finished result. Keep the original framing, doors, windows, corners and visible "
         "wall seams at their original positions. Keep the outer padding and camera perspective. "
-        "Match exposed surfaces to existing wall and floor lines. Apply this design: "
-        + prompt
+        "Match exposed surfaces to existing wall and floor lines. "
     )
+    images = [("image", "source", source), ("markup", "markup", overlay)]
+    reference = None
+    if structure_guide is not None:
+        left, top, right, bottom = content
+        reference = Image.new("RGB", source.size, (24, 24, 24))
+        reference.paste(
+            structure_guide.resize(
+                (right - left, bottom - top), Image.Resampling.LANCZOS
+            ),
+            (left, top),
+        )
+        images = [
+            ("image[]", "source", source),
+            ("image[]", "structure", reference),
+            images[1],
+        ]
+        full_prompt += f"{STRUCTURE_GUIDE_INSTRUCTIONS} "
     fields = {
         "model": MODEL,
         "quality": "medium",
         "background": "opaque",
         "output_format": "png",
         "size": f"{source.width}x{source.height}",
-        "prompt": full_prompt,
+        "prompt": f"{full_prompt}\n\n{prompt}",
     }
 
     boundary = uuid4().hex
@@ -91,12 +120,12 @@ def edit_with_openai(original: Image.Image, allowed: Image.Image, prompt: str) -
         f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
         for name, value in fields.items()
     ]
-    for name, image in (("image", source), ("markup", overlay)):
+    for name, filename, image in images:
         parts.extend(
             [
                 (
                     f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; '
-                    f'filename="{name}.png"\r\nContent-Type: image/png\r\n\r\n'
+                    f'filename="{filename}.png"\r\nContent-Type: image/png\r\n\r\n'
                 ).encode(),
                 _png(image),
                 b"\r\n",
@@ -130,6 +159,13 @@ def edit_with_openai(original: Image.Image, allowed: Image.Image, prompt: str) -
                 raise StyleProviderError(
                     "The image edit changed the frame. Try importing an edited photo."
                 )
+            if require_change:
+                edit_mask = overlay.getchannel("A").point([0] + [255] * 255)
+                if not frame_has_edit(source, edit_mask, candidate) or (
+                    reference is not None
+                    and not frame_has_edit(reference, edit_mask, candidate)
+                ):
+                    raise UnchangedRoomImage
             crop = candidate.crop(content).resize(
                 original.size, Image.Resampling.LANCZOS
             )

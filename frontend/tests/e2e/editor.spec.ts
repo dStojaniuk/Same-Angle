@@ -14,7 +14,7 @@ async function photoPosition(point: Locator, photo: Locator) {
 }
 
 test("opens an editable sample and undoes an entire drag", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await expect(page.getByRole("heading", { name: "Room editor" })).toBeVisible();
   const photo = page.getByRole("img", { name: "Sample room" });
   await expect(photo).toBeVisible();
@@ -41,7 +41,7 @@ test("opens an editable sample and undoes an entire drag", async ({ page }) => {
 test("opens an EXIF-rotated JPG, edits in image coordinates, and preserves work after an invalid import", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await expect(page.getByRole("img", { name: "Sample room" })).toBeVisible();
   const httpRequests: string[] = [];
   page.on("request", (request) => {
@@ -137,7 +137,7 @@ for (const viewport of [
 ]) {
   test(`compares aligned sample finishes at ${viewport.width}px`, async ({ page }) => {
     await page.setViewportSize(viewport);
-    await page.goto("/");
+    await page.goto("/editor");
     const point = page.getByRole("button", { name: "Floor point 2" });
     await point.press("Shift+ArrowLeft");
     const placed = await point.evaluate((element) => element.style.left);
@@ -191,7 +191,7 @@ test("identical layers show the same image at both ends of the slider", async ({
   await page.route("**/room-oak.webp", (route) =>
     route.fulfill({ path: "src/assets/room-original.webp", contentType: "image/webp" }),
   );
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Compare sample finishes" }).click();
   const slider = page.getByRole("slider", { name: "Before and after" });
   const image = page.locator(".photo-frame");
@@ -209,7 +209,7 @@ test("identical layers show the same image at both ends of the slider", async ({
 test("keeps a focused point visible while moving it across a zoomed viewport edge", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   const zoomIn = page.getByRole("button", { name: "Zoom in" });
   await zoomIn.click();
   await zoomIn.click();

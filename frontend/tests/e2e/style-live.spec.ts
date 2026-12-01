@@ -44,13 +44,13 @@ test("generates through the local Codex choice and keeps the draft after an erro
     requests += 1;
     await route.fulfill({ status: 504, json: { detail: "Codex generation timed out." } });
   });
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByLabel("Room photo").setInputFiles({
     name: "test-room.jpg",
     mimeType: "image/jpeg",
     buffer: image,
   });
-  await page.getByRole("button", { name: "Restyle room" }).click();
+  await page.getByRole("button", { name: "Edit with masks" }).click();
   await page.getByLabel("Style prompt").fill("Replace the wallpaper.");
   await addStyleMasks(page);
   const generate = page.getByRole("button", { name: "Generate with Codex" });
@@ -77,7 +77,7 @@ test("starts generation from a prompt without an imported candidate", async ({ p
     };
   });
 
-  await page.goto("/");
+  await page.goto("/editor");
   const sample = await page.evaluate(() => {
     const canvas = document.createElement("canvas");
     canvas.width = 240;
@@ -96,7 +96,7 @@ test("starts generation from a prompt without an imported candidate", async ({ p
   await page.route("**/api/style-render", (route) =>
     route.fulfill({ contentType: "image/png", body: image }),
   );
-  await page.getByRole("button", { name: "Restyle room" }).click();
+  await page.getByRole("button", { name: "Edit with masks" }).click();
   await page.getByLabel("Style prompt").fill("Replace the wood panels with linen wallpaper.");
   await page.getByRole("checkbox", { name: "Feather mask edges" }).uncheck();
 
@@ -141,9 +141,9 @@ for (const input of [
     await page.route("**/api/style-status", (route) =>
       route.fulfill({ json: { configured: false } }),
     );
-    await page.goto("/");
+    await page.goto("/editor");
     if (input.fixture) await page.getByLabel("Room photo").setInputFiles(input.fixture);
-    await page.getByRole("button", { name: "Restyle room" }).click();
+    await page.getByRole("button", { name: "Edit with masks" }).click();
     await page.getByLabel("Style prompt").fill("Replace the panels with wallpaper.");
     await page.getByRole("checkbox", { name: "Feather mask edges" }).uncheck();
 
@@ -193,8 +193,8 @@ for (const state of ["missing", "unavailable"] as const) {
       if (calls === 1 && state === "unavailable") return route.fulfill({ status: 503 });
       return route.fulfill({ json: { configured: calls > 1 } });
     });
-    await page.goto("/");
-    await page.getByRole("button", { name: "Restyle room" }).click();
+    await page.goto("/editor");
+    await page.getByRole("button", { name: "Edit with masks" }).click();
     await page.getByLabel("Style prompt").fill("Replace the panels with wallpaper.");
     await addStyleMasks(page);
     const generate = page.getByRole("button", { name: "Generate with OpenAI" });

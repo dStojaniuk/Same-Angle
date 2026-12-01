@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 
 test("downloads the projected bed in each photo’s native dimensions", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Preview a bed" }).click();
   const download = page.getByRole("button", { name: "Download view PNG" });
   await expect(download).toBeEnabled({ timeout: 2_000 });
@@ -84,7 +84,7 @@ test("downloads the projected bed in each photo’s native dimensions", async ({
 });
 
 test("keeps a single PNG export in progress when switching to the plan", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Preview a bed" }).click();
   await page.evaluate(() => {
     const hooks = window as Window & { finishPng?: () => void };
@@ -117,7 +117,7 @@ test("keeps a single PNG export in progress when switching to the plan", async (
 });
 
 test("explains when a photo is too small for a readable scale label", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   const png = await page.evaluate(() => {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 32;

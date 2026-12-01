@@ -7,6 +7,7 @@ export type RoomPhoto = PhotoSize & {
   // The editor and renderer share this image; the original upload is stored separately.
   url: string;
   source?: Blob;
+  thumbnail?: string;
   comparisonUrl?: string;
   outline: Point[];
 };
@@ -103,8 +104,18 @@ export async function openRoomPhoto(file: Blob, name: string, isNew: boolean): P
         canvas.toBlob(resolve, "image/png"),
       );
       if (!workingPhoto) throw new Error(encodeError);
+      let thumbnail: string | undefined;
+      if (isNew) {
+        const scale = Math.min(1, 320 / Math.max(width, height));
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        thumbnail = canvas.toDataURL("image/webp", 0.76);
+      }
+
       return {
         name,
+        thumbnail,
         url: URL.createObjectURL(workingPhoto),
         width,
         height,

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 test("changes one bed from either view and keeps each camera independent", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Preview a bed" }).click();
   const bed = page.getByRole("img", { name: "Projected bed" }).locator("polygon").first();
   const fov = page.getByRole("slider", { name: "Horizontal field of view" });
@@ -41,7 +41,7 @@ test("changes one bed from either view and keeps each camera independent", async
 test("keeps the previous second photo and calibration after a rejected replacement", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Preview a bed" }).click();
   const secondFile = page.getByLabel("Second room photo");
   await secondFile.setInputFiles("tests/fixtures/rotated-room.jpg");
@@ -71,7 +71,7 @@ test("keeps the previous second photo and calibration after a rejected replaceme
 
 for (const leaveView of ["First view", "Back to outline"]) {
   test(`keeps ${leaveView} active while a replacement finishes decoding`, async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/editor");
     await page.getByRole("button", { name: "Preview a bed" }).click();
     const secondFile = page.getByLabel("Second room photo");
     const secondPhoto = page.getByRole("img", { name: "rotated-room.jpg" });
@@ -124,10 +124,11 @@ for (const leaveView of ["First view", "Back to outline"]) {
 }
 
 test("keeps the saved floor draft status separate from the room scene", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page
     .getByLabel("Room photo", { exact: true })
     .setInputFiles("tests/fixtures/rotated-room.jpg");
+  await page.getByRole("button", { name: "Save project", exact: true }).click();
   const savedFloor = page.getByText("Saved in this browser", { exact: true });
   await expect(savedFloor).toBeVisible();
 

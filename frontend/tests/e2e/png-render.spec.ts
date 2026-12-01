@@ -9,7 +9,7 @@ const photos = [
 
 for (const { name, protectedPixel, animated } of photos) {
   test(`keeps protected pixels identical when rendering ${name}`, async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/editor");
     await page.getByLabel("Room photo").setInputFiles(`tests/fixtures/${name}`);
     await expect(page.getByRole("img", { name })).toBeVisible();
     const addPoint = page.getByRole("button", { name: "Add floor point" });

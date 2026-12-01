@@ -193,7 +193,7 @@ export function StyleEditor({ active, photo, onBack }: StyleEditorProps) {
     <>
       <div className="studio-heading">
         <h1 ref={heading} tabIndex={-1}>
-          Restyle room
+          Edit with masks
         </h1>
       </div>
       <div className="studio-layout">

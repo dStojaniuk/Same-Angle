@@ -53,20 +53,24 @@ type FocusTarget =
   | "style";
 
 type RoomEditorProps = {
+  active: boolean;
   photo: RoomPhoto;
   initialDraft?: FloorDraft;
+  modelFloor?: FloorDraft;
   onDraftChange: (draft: FloorDraft) => void;
   saveMessage: string;
   onRetrySave?: () => void;
   onOpenSavedVersion?: () => void;
   recoveringConflict: boolean;
   onOpenSample: () => void;
-  headingRef: (heading: HTMLHeadingElement | null) => void;
+  headingRef?: (heading: HTMLHeadingElement | null) => void;
 };
 
 export function RoomEditor({
+  active,
   photo,
   initialDraft,
+  modelFloor,
   onDraftChange,
   saveMessage,
   onRetrySave,
@@ -80,6 +84,22 @@ export function RoomEditor({
     initialDraft ?? { outline: photo.outline, corners: null },
     startHistory,
   );
+  const initialFloor = useRef(draft);
+  const modelApplied = useRef(false);
+  useEffect(() => {
+    if (!active || !modelFloor || modelApplied.current) return;
+    modelApplied.current = true;
+    if (
+      draft === initialFloor.current &&
+      !past.length &&
+      !future.length &&
+      !draft.edited &&
+      !draft.corners &&
+      (!draft.outline.length || draft.outline === photo.outline)
+    ) {
+      dispatch({ type: "edit", draft: modelFloor });
+    }
+  }, [active, modelFloor, draft, past, future, photo]);
   const [zoomIndex, setZoomIndex] = useState(0);
   const [editorMode, setMode] = useState<EditorMode>({ kind: "outline" });
   const [photoTool, setPhotoTool] = useState<"points" | "pan" | "outline">("points");
@@ -119,6 +139,7 @@ export function RoomEditor({
   const corners = draft.corners ?? suggestedCorners;
 
   const historyAvailable =
+    active &&
     (mode.kind === "outline" || mode.kind === "grid") &&
     !rendering &&
     !movingGeometry &&
@@ -195,7 +216,9 @@ export function RoomEditor({
     dispatch({
       type: "edit",
       draft:
-        mode.kind === "grid" ? { ...draft, corners: null } : { ...draft, outline: photo.outline },
+        mode.kind === "grid"
+          ? { ...draft, corners: modelFloor?.corners ?? null }
+          : { ...draft, outline: modelFloor?.outline ?? photo.outline },
     });
     setRenderError("");
   }
@@ -458,7 +481,7 @@ export function RoomEditor({
                 disabled={movingGeometry}
                 onClick={() => changeMode({ kind: "style" }, "style")}
               >
-                Restyle room
+                Edit with masks
               </button>
               <button
                 type="button"
@@ -804,8 +827,10 @@ export function RoomEditor({
             <>
               <h2>Outline the floor</h2>
               <p id="outline-help">
-                Click the photo to add points. Drag a point or use the arrow keys. Press Delete to
-                remove a focused point.
+                {modelFloor && outline.length
+                  ? "Drag the floor boundary to match the photo. "
+                  : "Click the photo to add points. "}
+                Use the arrow keys to move a focused point or Delete to remove it.
               </p>
               {renderError && (
                 <p className="field-error" role="alert">
@@ -902,12 +927,17 @@ export function RoomEditor({
                 disabled={
                   !historyAvailable ||
                   (mode.kind === "grid"
-                    ? draft.corners === null
-                    : outline === photo.outline || (!outline.length && !photo.outline.length))
+                    ? draft.corners === (modelFloor?.corners ?? null)
+                    : outline === (modelFloor?.outline ?? photo.outline) ||
+                      (!outline.length && !modelFloor && !photo.outline.length))
                 }
                 onClick={resetActiveGeometry}
               >
-                {mode.kind === "grid" ? "Reset grid" : "Reset outline"}
+                {mode.kind === "grid"
+                  ? "Reset grid"
+                  : modelFloor
+                    ? "Restore detected outline"
+                    : "Reset outline"}
               </button>
             </fieldset>
           )}

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 test("undoes and redoes changes to the perspective grid", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Adjust perspective grid" }).click();
   const corner = page.getByRole("button", { name: "Grid corner 1" });
   const position = () => corner.evaluate((element) => element.style.left);
@@ -33,8 +33,9 @@ test("undoes and redoes changes to the perspective grid", async ({ page }) => {
 test("restores a local project with its original photo and authored floor plan after reload", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByLabel("Room photo").setInputFiles("tests/fixtures/rotated-room.jpg");
+  await page.getByRole("button", { name: "Save project", exact: true }).click();
   const photo = page.getByRole("img", { name: "rotated-room.jpg" });
   await expect(photo).toBeVisible();
 
@@ -66,6 +67,7 @@ test("restores a local project with its original photo and authored floor plan a
     mimeType: "image/png",
     buffer: Buffer.from(png, "base64"),
   });
+  await page.getByRole("button", { name: "Save project", exact: true }).click();
   await expect(page.getByRole("img", { name: "another-room.png" })).toBeVisible();
   await expect(page.getByText("Saved in this browser")).toBeVisible();
 
@@ -83,7 +85,7 @@ test("restores a local project with its original photo and authored floor plan a
 test("pans a zoomed photo without moving its outline and restores deleted points", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   const point = page.getByRole("button", { name: "Floor point 2" });
   const position = await point.evaluate((element) => element.style.left);
   const pan = page.getByRole("button", { name: "Pan photo" });
@@ -116,7 +118,7 @@ test("pans a zoomed photo without moving its outline and restores deleted points
 test("downloads the Python render and keeps the editor on a failed PNG decode", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Adjust perspective grid" }).click();
   const render = page.getByRole("button", { name: "Render floor" });
   await page.route("**/api/floor-render", (route) =>
@@ -146,7 +148,7 @@ test("downloads the Python render and keeps the editor on a failed PNG decode", 
 });
 
 test("refuses a decodable WebP labeled as PNG", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Adjust perspective grid" }).click();
   await page.route("**/api/floor-render", (route) =>
     route.fulfill({ contentType: "image/png", path: "src/assets/room-oak.webp" }),
@@ -160,7 +162,7 @@ test("refuses a decodable WebP labeled as PNG", async ({ page }) => {
 });
 
 test("refuses a render whose PNG is missing the final chunk", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Adjust perspective grid" }).click();
   await page.route("**/api/floor-render", async (route) => {
     const response = await route.fetch();
@@ -181,7 +183,7 @@ test("refuses a render whose PNG is missing the final chunk", async ({ page }) =
 });
 
 test("moves a whole outline as one reversible edit", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   const markers = page.getByRole("button", { name: /^Floor point [0-9]+$/ });
   async function positions() {
     return markers.evaluateAll((elements) =>
@@ -216,8 +218,9 @@ test("reopens the latest saved outline after a conflict and keeps the local draf
   page,
   context,
 }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByLabel("Room photo").setInputFiles("tests/fixtures/rotated-room.jpg");
+  await page.getByRole("button", { name: "Save project", exact: true }).click();
   await expect(page.getByText("Saved in this browser")).toBeVisible();
 
   const stale = await context.newPage();
@@ -232,7 +235,7 @@ test("reopens the latest saved outline after a conflict and keeps the local draf
       return request;
     };
   });
-  await stale.goto("/");
+  await stale.goto("/editor");
   await stale.getByRole("button", { name: "Saved projects" }).click();
   const project = stale.getByRole("button", { name: /^rotated-room.jpg/ });
   await expect(project).toBeVisible();
@@ -314,8 +317,9 @@ test("keeps a failed draft accessible after the project list refreshes", async (
   context,
 }) => {
   const first = await context.newPage();
-  await first.goto("/");
+  await first.goto("/editor");
   await first.getByLabel("Room photo").setInputFiles("tests/fixtures/linear-gamma.png");
+  await first.getByRole("button", { name: "Save project", exact: true }).click();
   await expect(first.getByText("Saved in this browser")).toBeVisible();
   await first.close();
 
@@ -331,8 +335,9 @@ test("keeps a failed draft accessible after the project list refreshes", async (
       return open(name, version);
     };
   });
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByLabel("Room photo").setInputFiles("tests/fixtures/rotated-room.jpg");
+  await page.getByRole("button", { name: "Save project", exact: true }).click();
   await expect(
     page.getByText("Project could not be saved in this browser", { exact: true }),
   ).toBeVisible();
@@ -358,7 +363,7 @@ test("keeps a failed draft accessible after the project list refreshes", async (
 });
 
 test("rejects a photo above the render limit before making a project", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByLabel("Room photo").evaluate((picker: HTMLInputElement) => {
     const selection = new DataTransfer();
     const oversized = new File([new Uint8Array(25 * 1024 * 1024 + 1)], "oversized.png", {

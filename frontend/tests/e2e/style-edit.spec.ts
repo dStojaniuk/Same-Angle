@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 test("imports a style edit, protecting a door inside the edit area and the pixels outside it", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   const images = await page.evaluate(() => {
     const canvas = document.createElement("canvas");
     function png(width: number, height: number, color: string) {
@@ -21,7 +21,7 @@ test("imports a style edit, protecting a door inside the edit area and the pixel
     mimeType: "image/png",
     buffer: Buffer.from(images.before, "base64"),
   });
-  await page.getByRole("button", { name: "Restyle room" }).click();
+  await page.getByRole("button", { name: "Edit with masks" }).click();
   await page.getByLabel("Style prompt").fill("Use boho materials and a light wood vanity.");
   await page.getByLabel("Import edited photo").setInputFiles({
     name: "synthetic-edit.png",

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 test("moves and resizes one bed on the plan and updates both photo views", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Preview a bed" }).click();
   const top = page.getByRole("img", { name: "Projected bed" }).locator("polygon").first();
   const initialFirst = await top.getAttribute("points");
@@ -66,7 +66,7 @@ test("moves and resizes one bed on the plan and updates both photo views", async
 });
 
 test("keeps the bed visible in the plan even after it moves past a wall", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Preview a bed" }).click();
   await page.getByRole("button", { name: "Floor plan" }).click();
   const depth = page.getByRole("spinbutton", { name: "Bed center Z (m)" });
@@ -85,7 +85,7 @@ test("keeps the bed visible in the plan even after it moves past a wall", async 
 });
 
 test("keeps layout redo after resetting a camera with the default bed", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Preview a bed" }).click();
   const openPlan = page.getByRole("button", { name: "Floor plan" });
   await openPlan.click();

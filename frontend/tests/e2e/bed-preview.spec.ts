@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 test("fits a camera and places a bed without changing the floor draft", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   const floorPoint = page.getByRole("button", { name: "Floor point 2" });
   await floorPoint.press("Shift+ArrowRight");
   const floorPosition = await floorPoint.evaluate((point) => point.style.left);
@@ -51,7 +51,7 @@ test("fits a camera and places a bed without changing the floor draft", async ({
 });
 
 test("opens a fresh bed preview on an uploaded portrait photo", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   const openPreview = page.getByRole("button", { name: "Preview a bed" });
   await openPreview.click();
   const fov = page.getByRole("slider", { name: "Horizontal field of view" });
@@ -68,7 +68,7 @@ test("opens a fresh bed preview on an uploaded portrait photo", async ({ page })
 });
 
 test("fits upward tilt and recovers when the bed leaves the photo", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Preview a bed" }).click();
   const tilt = page.getByRole("slider", { name: "Tilt" });
   const bed = page.getByRole("img", { name: "Projected bed" });
@@ -86,7 +86,7 @@ test("fits upward tilt and recovers when the bed leaves the photo", async ({ pag
 test("restores an offscreen bed with the keyboard while keeping the fitted pose", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Preview a bed" }).click();
   const turn = page.getByRole("slider", { name: "Turn" });
   const tilt = page.getByRole("slider", { name: "Tilt" });
@@ -116,7 +116,7 @@ test("restores an offscreen bed with the keyboard while keeping the fitted pose"
 
 test("keeps the bed and guides in photo coordinates after zoom and pan", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 950 });
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Preview a bed" }).click();
   const bed = page.getByRole("img", { name: "Projected bed" });
   const guide = bed.locator("line[x1='720'][x2='720']");
@@ -155,7 +155,7 @@ test("keeps the bed and guides in photo coordinates after zoom and pan", async (
 test("moves the keyboard placement point to a thin floor strip at the image edge", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Preview a bed" }).click();
   const turn = page.getByRole("slider", { name: "Turn" });
   const tilt = page.getByRole("slider", { name: "Tilt" });

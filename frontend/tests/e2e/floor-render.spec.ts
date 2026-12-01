@@ -5,7 +5,7 @@ test("opens an adjustable perspective grid before sending the photo", async ({ p
   page.on("request", (request) => {
     if (request.url().endsWith("/api/floor-render")) renders.push(request.url());
   });
-  await page.goto("/");
+  await page.goto("/editor");
   await expect(page.getByRole("img", { name: "Sample room" })).toBeVisible();
   await page.getByRole("button", { name: "Adjust perspective grid" }).click();
   await expect(page.getByRole("heading", { name: "Align the floor grid" })).toBeVisible();
@@ -33,7 +33,7 @@ test("renders the approved outline and grid for an uploaded photo through Python
       return fetchPhoto(input, init);
     };
   });
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByLabel("Room photo").setInputFiles("tests/fixtures/rotated-room.jpg");
   await expect(page.getByText("140 × 240 px")).toBeVisible();
 
@@ -112,7 +112,7 @@ test("renders the approved outline and grid for an uploaded photo through Python
 test("keeps the approved grid available when the renderer fails and can retry", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Adjust perspective grid" }).click();
   const corner = page.getByRole("button", { name: "Grid corner 2" });
   const left = await corner.evaluate((element) => element.style.left);
@@ -132,7 +132,7 @@ test("the comparison preserves the appearance of protected translucent PNG pixel
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/");
+  await page.goto("/editor");
   const png = await page.evaluate(() => {
     const canvas = document.createElement("canvas");
     canvas.width = 160;
@@ -178,7 +178,7 @@ test("the comparison preserves the appearance of protected translucent PNG pixel
 });
 
 test("waits for the visible grid gesture to finish before accepting a render", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Adjust perspective grid" }).click();
   const corner = page.getByRole("button", { name: "Grid corner 1" });
   const box = await corner.boundingBox();
@@ -196,7 +196,7 @@ test("waits for the visible grid gesture to finish before accepting a render", a
 });
 
 test("stopping an upload keeps the edit and permits a fresh render", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Adjust perspective grid" }).click();
   const render = page.getByRole("button", { name: "Render floor" });
   const held = Promise.withResolvers<void>();

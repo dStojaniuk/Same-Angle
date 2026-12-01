@@ -72,7 +72,7 @@ async function applyOak(page: Page) {
 test("includes only approved depth suggestions and manual protection in the PNG", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await uploadRoom(page, "trapezoid");
   await page.route("**/api/floor-suggestion", (route) =>
     route.fulfill({
@@ -136,7 +136,7 @@ for (const mode of ["Quick Floor", "the grid"] as const) {
   test(`recovers from invalid protection in ${mode} without editing the outline`, async ({
     page,
   }) => {
-    await page.goto("/");
+    await page.goto("/editor");
     await uploadRoom(page, "trapezoid");
     await expect(page.getByRole("img", { name: "test-room.png" })).toBeVisible();
     const outline = [
@@ -207,7 +207,7 @@ for (const mode of ["Quick Floor", "the grid"] as const) {
 test("renders a clear floor from the photo and prompt and can mark the result as a sketch", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await uploadRoom(page, "trapezoid");
   await applyOak(page);
   await expect(page.getByRole("slider", { name: "Before and after" })).toBeVisible();
@@ -241,7 +241,7 @@ test("renders a clear floor from the photo and prompt and can mark the result as
 });
 
 test("asks for the floor outline when there is too little evidence", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await uploadRoom(page, "none");
   await applyOak(page);
   await expect(page.getByRole("heading", { name: "Outline the floor" })).toBeVisible();
@@ -253,7 +253,7 @@ test("asks for the floor outline when there is too little evidence", async ({ pa
 test("keeps the outline available for a render when the grid needs manual alignment", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await uploadRoom(page, "rectangle");
   await applyOak(page);
   await expect(page.getByRole("heading", { name: "Align the floor grid" })).toBeVisible();
@@ -265,7 +265,7 @@ test("keeps the outline available for a render when the grid needs manual alignm
 test("keeps an unsupported request in the editor without rendering a different material", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Quick floor edit" }).click();
   await page.getByLabel("Floor prompt").fill("Paint the walls green");
   await page.getByRole("button", { name: "Apply floor edit" }).click();
@@ -278,8 +278,9 @@ test("recovers an existing grid that passes the editor check but crosses the hor
   page,
   browserName,
 }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByLabel("Room photo").setInputFiles("tests/fixtures/rotated-room.jpg");
+  await page.getByRole("button", { name: "Save project", exact: true }).click();
   await expect(page.getByRole("img", { name: "rotated-room.jpg" })).toBeVisible();
   const photo = page.getByRole("button", { name: "Add floor point" });
   const frame = await photo.boundingBox();
@@ -358,7 +359,7 @@ test("quick floor reuses the sample geometry while detection is unavailable", as
       json: { detail: "The configured Fast-SCNN model could not be opened." },
     }),
   );
-  await page.goto("/");
+  await page.goto("/editor");
   await applyOak(page);
 
   await expect(page.getByRole("link", { name: "Download PNG" })).toBeVisible();

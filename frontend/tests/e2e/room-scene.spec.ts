@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 
 test("restores shared geometry and both camera fits from a downloaded scene", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Preview a bed" }).click();
   const fieldOfView = page.getByRole("slider", { name: "Horizontal field of view" });
   await fieldOfView.press("Home");
@@ -107,7 +107,7 @@ test("restores shared geometry and both camera fits from a downloaded scene", as
 });
 
 test("rejects a scene read when the second photo is being replaced", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/editor");
   await page.getByRole("button", { name: "Preview a bed" }).click();
   const secondFile = page.getByLabel("Second room photo", { exact: true });
   const secondPhoto = page.getByRole("img", { name: "rotated-room.jpg", exact: true });

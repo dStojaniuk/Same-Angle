@@ -1,17 +1,20 @@
 from collections.abc import Awaitable, Callable
 from io import BytesIO
+from json import dumps
+from math import ceil, floor
 from struct import unpack
 from typing import Annotated, BinaryIO, Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
-from PIL import Image, ImageChops, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageOps
 from PIL.PngImagePlugin import PngImageFile
 from pydantic import BaseModel, Field, ValidationError
 
 from same_angle.codex_provider import (
     NO_EDIT_MESSAGE,
     CodexProviderError,
+    RoomDraftNeedsReview,
     codex_status,
     edit_with_codex,
 )
@@ -26,9 +29,16 @@ from same_angle.floor import (
 )
 from same_angle.floor_depth import depth_hint
 from same_angle.quick_floor import requests_oak, suggest_floor
-from same_angle.style import composite_style, style_mask
+from same_angle.room_geometry import Edge, analyze_room, checkpoint_path
+from same_angle.style import (
+    FurniturePlan,
+    composite_style,
+    room_edit_prompt,
+    style_mask,
+)
 from same_angle.style_provider import (
     StyleProviderError,
+    UnchangedRoomImage,
     edit_with_openai,
     style_provider_configured,
 )
@@ -45,6 +55,8 @@ FLOOR_SUGGESTION_PATH = "/api/floor-suggestion"
 FLOOR_DEPTH_PATH = "/api/floor-depth-hint"
 MAX_FLOOR_PROTECTION_BYTES = 12 * 1024 * 1024
 STYLE_PATH = "/api/style-render"
+ROOM_ANALYSIS_PATH = "/api/room-analysis"
+ROOM_REDESIGN_PATH = "/api/room-redesign"
 MAX_STYLE_PLAN_BYTES = 32 * 1024
 
 type Coordinate = Annotated[int, Field(ge=0, strict=True)]
@@ -79,6 +91,20 @@ class StylePlan(BaseModel):
     protected: Regions
     prompt: Annotated[str, Field(min_length=1, max_length=2000)]
     feather_edges: Annotated[bool, Field(strict=True)] = True
+
+
+type Fraction = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+type ImagePoint = tuple[Fraction, Fraction]
+
+
+class RedesignPlan(BaseModel):
+    furniture: FurniturePlan | None = None
+    prompt: Annotated[str, Field(min_length=1, max_length=2000)]
+    edges: Annotated[list[tuple[ImagePoint, ImagePoint]], Field(max_length=6)] = Field(
+        default_factory=list
+    )
+    refining: bool = False
+    region: tuple[Fraction, Fraction, Fraction, Fraction] | None = None
 
 
 def _has_cicp(file: BinaryIO) -> bool:
@@ -125,6 +151,8 @@ async def limit_render_request(
         STYLE_PATH,
         FLOOR_SUGGESTION_PATH,
         FLOOR_DEPTH_PATH,
+        ROOM_ANALYSIS_PATH,
+        ROOM_REDESIGN_PATH,
     }:
         length = request.headers.get("content-length", "")
         if not length.isascii() or not length.isdecimal() or len(length) > 12:
@@ -184,6 +212,165 @@ def style_status(request: Request) -> JSONResponse:
         },
         headers={"Cache-Control": "no-store"},
     )
+
+
+def _read_room_photo(photo: UploadFile) -> Image.Image:
+    if photo.size is not None and photo.size > MAX_WORKING_PNG_BYTES:
+        raise HTTPException(413, "The working photo exceeds 100 MiB.")
+    try:
+        return read_style_image(photo.file)
+    except (OSError, ValueError, Image.DecompressionBombError) as error:
+        raise HTTPException(
+            422, "Open a readable room photo of at most 24 megapixels."
+        ) from error
+
+
+@app.post(ROOM_ANALYSIS_PATH)
+def room_analysis(
+    request: Request, photo: Annotated[UploadFile, File()]
+) -> JSONResponse:
+    if not _local_browser_request(request):
+        raise HTTPException(403, "Open the Same Angle editor on localhost.")
+    checkpoint = checkpoint_path()
+    if checkpoint is None:
+        raise HTTPException(503, "Local room analysis needs a MoGe-2 checkpoint.")
+    original = _read_room_photo(photo)
+    try:
+        geometry = analyze_room(original, checkpoint)
+    except (ImportError, KeyError, RuntimeError, OSError, ValueError) as error:
+        raise HTTPException(
+            503, "The local room model could not analyze this photo."
+        ) from error
+    return JSONResponse(geometry, headers={"Cache-Control": "no-store"})
+
+
+def _structure_guide(original: Image.Image, edges: list[Edge]) -> Image.Image | None:
+    if not edges:
+        return None
+    guide = original.convert("RGB")
+    guide.thumbnail((1024, 1024))
+    drawing = ImageDraw.Draw(guide)
+    for edge in edges:
+        points = [
+            (round(x * (guide.width - 1)), round(y * (guide.height - 1)))
+            for x, y in edge
+        ]
+        drawing.line(points, fill=(18, 27, 24), width=6)
+        drawing.line(points, fill=(114, 255, 198), width=3)
+    return guide
+
+
+def _room_edit_mask(size: tuple[int, int], plan: RedesignPlan) -> Image.Image:
+    if plan.region is None:
+        return Image.new("L", size, 255)
+    if not plan.refining:
+        raise HTTPException(422, "Select an area while refining an existing design.")
+
+    width, height = size
+    left, top, right, bottom = plan.region
+    if left >= right or top >= bottom:
+        raise HTTPException(422, "Draw a valid edit area.")
+    bounds = (
+        floor(left * width),
+        floor(top * height),
+        ceil(right * width),
+        ceil(bottom * height),
+    )
+    if bounds[2] - bounds[0] < min(8, width) or bounds[3] - bounds[1] < min(8, height):
+        raise HTTPException(422, "Draw a larger edit area.")
+    allowed = Image.new("L", size)
+    allowed.paste(255, bounds)
+    return allowed
+
+
+@app.post(ROOM_REDESIGN_PATH, response_class=Response)
+def room_redesign(
+    request: Request,
+    photo: Annotated[UploadFile, File()],
+    plan: Annotated[str, Form(max_length=MAX_PLAN_BYTES)],
+    provider: Annotated[Literal["codex", "openai"], Form()] = "codex",
+) -> Response:
+    if not _local_browser_request(request):
+        raise HTTPException(403, "Open the Same Angle editor on localhost.")
+    try:
+        approved = RedesignPlan.model_validate_json(plan)
+        if not approved.prompt.strip():
+            raise ValueError("Empty prompt.")
+    except ValueError as error:
+        raise HTTPException(422, "Describe the requested room change.") from error
+
+    source = _read_room_photo(photo)
+    allowed = _room_edit_mask(source.size, approved)
+    no_change = (
+        "The image provider returned no change. Try describing the edit differently."
+    )
+    prompt = room_edit_prompt(
+        approved.prompt, refining=approved.refining, furniture=approved.furniture
+    )
+    # Analysis belongs to the original photo. A refinement uses a different source image.
+    guide = None if approved.refining else _structure_guide(source, approved.edges)
+    headers = {"Cache-Control": "no-store"}
+    try:
+        if provider == "codex":
+            try:
+                edited = edit_with_codex(
+                    source,
+                    allowed,
+                    prompt,
+                    structure_guide=guide,
+                    review_room=not approved.refining,
+                    plan_layout=not approved.refining
+                    and approved.furniture in ("refurnish", "rearrange"),
+                )
+            except RoomDraftNeedsReview as draft:
+                edited = draft.candidate
+                # ASCII JSON keeps Unicode review text safe in an HTTP header.
+                notes: list[str] = []
+                for item in draft.notes:
+                    if len(dumps([*notes, item[:400]])) > 4096:
+                        break
+                    notes.append(item[:400])
+                headers["X-Same-Angle-Review"] = dumps(
+                    notes or ["Compare the room details with the original."]
+                )
+        else:
+            edited = read_style_image(
+                BytesIO(
+                    edit_with_openai(
+                        source,
+                        allowed,
+                        prompt,
+                        require_change=True,
+                        structure_guide=guide,
+                    )
+                )
+            )
+        result = composite_style(
+            source, edited, allowed, feather_edges=approved.region is not None
+        )
+        if not ImageChops.difference(source.convert("RGBA"), result).getbbox(
+            alpha_only=False
+        ):
+            raise HTTPException(422, no_change)
+    except CodexProviderError as error:
+        detail = no_change if str(error) == NO_EDIT_MESSAGE else str(error)
+        raise HTTPException(error.status_code, detail) from error
+    except UnchangedRoomImage as error:
+        raise HTTPException(422, no_change) from error
+    except StyleProviderError as error:
+        raise HTTPException(503, str(error)) from error
+    except (Image.DecompressionBombError, OSError, ValueError) as error:
+        raise HTTPException(
+            422, "The provider could not return a usable room image."
+        ) from error
+
+    with BytesIO() as output:
+        result.save(output, format="PNG", icc_profile=source.info.get("icc_profile"))
+        return Response(
+            output.getvalue(),
+            media_type="image/png",
+            headers=headers,
+        )
 
 
 def _require_oak_prompt(prompt: str) -> None:

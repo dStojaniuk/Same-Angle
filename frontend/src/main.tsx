@@ -1,4 +1,5 @@
 import "./studio.css";
+import "./photo-studio.css";
 
 import { createRoot } from "react-dom/client";
 

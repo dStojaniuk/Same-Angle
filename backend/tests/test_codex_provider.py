@@ -252,3 +252,106 @@ def test_codex_does_not_return_unchanged_photo_as_an_edit(
             local_request(), upload(photo), dumps(plan), provider="codex"
         )
     assert error.value.status_code == 422
+
+
+@pytest.mark.parametrize("attachment", [1, 2])
+def test_codex_does_not_accept_a_returned_annotation_frame(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, attachment: int
+) -> None:
+    thread = "12345678-9123-4567-8912-345678912345"
+    native = tmp_path / "generated_images" / thread
+    codex_executable(
+        tmp_path,
+        monkeypatch,
+        "from pathlib import Path\n"
+        "import shutil\n"
+        "attachments = [sys.argv[i + 1] for i, value in enumerate(sys.argv) if value == '-i']\n"
+        f"directory = Path({str(native)!r})\n"
+        "directory.mkdir(parents=True)\n"
+        f"shutil.copyfile(attachments[{attachment}], directory / 'native.png')\n"
+        f"print({dumps({'type': 'thread.started', 'thread_id': thread})!r})\n"
+        'print(\'{"type":"turn.completed"}\')\n',
+    )
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    photo = Image.new("RGB", (80, 60), "red")
+    structure = photo.copy()
+    ImageDraw.Draw(structure).line((2, 3, 71, 52), fill="cyan", width=3)
+    allowed = Image.new("L", photo.size, 255)
+
+    with pytest.raises(codex_provider.CodexProviderError) as error:
+        codex_provider.edit_with_codex(
+            photo, allowed, "Restyle", structure_guide=structure
+        )
+    assert error.value.status_code == 422
+
+
+@pytest.mark.parametrize("second_review_passes", [True, False])
+def test_room_review_retries_from_original_then_accepts_or_rejects(
+    monkeypatch: pytest.MonkeyPatch, second_review_passes: bool
+) -> None:
+    monkeypatch.setenv("ENABLE_CODEX_IMAGEGEN", "1")
+    monkeypatch.setattr("shutil.which", lambda _: "codex")
+    monkeypatch.setattr(codex_provider, "_login_status", lambda _: "ready")
+    original = Image.new("RGB", (64, 48))
+    allowed = Image.new("L", original.size, 255)
+    prompts: list[str] = []
+    issue = "The right end of the sill is missing."
+
+    def generate(
+        _exe: str, source: Image.Image, mask: Image.Image, prompt: str, guide: None
+    ) -> Image.Image:
+        assert source is original and mask is allowed
+        prompts.append(prompt)
+        return source.copy()
+
+    def review(
+        _exe: str, source: Image.Image, candidate: Image.Image, brief: str
+    ) -> list[str]:
+        assert source is original and candidate is not original
+        assert brief == "Replace my wardrobe"
+        return [] if second_review_passes and len(prompts) == 2 else [issue]
+
+    monkeypatch.setattr(codex_provider, "_generate", generate)
+    monkeypatch.setattr(codex_provider, "_review_room", review)
+    if second_review_passes:
+        result = codex_provider.edit_with_codex(
+            original, allowed, "Replace my wardrobe", review_room=True
+        )
+        assert result.size == original.size
+    else:
+        with pytest.raises(
+            codex_provider.CodexProviderError, match="right end of the sill"
+        ):
+            codex_provider.edit_with_codex(
+                original, allowed, "Replace my wardrobe", review_room=True
+            )
+    assert len(prompts) == 2
+    assert issue in prompts[1]
+
+
+def test_piece_review_flags_a_refinish_when_replacement_was_requested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def review(command: list[str], directory: Path) -> str:
+        furniture = [
+            {
+                "piece": "Wardrobe by the window",
+                "observation": "Same carcass and doors, only repainted.",
+                "matches_request": False,
+            },
+            {
+                "piece": "Bench",
+                "observation": "Replaced with a new frame.",
+                "matches_request": True,
+            },
+        ]
+        (directory / "review.json").write_text(
+            dumps({"defects": [], "furniture": furniture})
+        )
+        return ""
+
+    monkeypatch.setattr(codex_provider, "_run_generation", review)
+    photo = Image.new("RGB", (64, 48))
+    assert codex_provider._review_room("codex", photo, photo, "Replace furniture") == [
+        "Wardrobe by the window: Same carcass and doors, only repainted."
+    ]

@@ -1,11 +1,89 @@
 from collections.abc import Sequence
 from io import BytesIO
+from typing import Literal
 
 from PIL import Image, ImageChops, ImageCms, ImageFilter
 
 from same_angle.floor import PixelPoint, rasterize_polygon, validate_polygon
 
 type Region = Sequence[PixelPoint]
+
+STRUCTURE_GUIDE_INSTRUCTIONS = (
+    "The extra reference with mint lines marks estimated room junctions. "
+    "Use a line only when it agrees with the source photo. "
+    "If a line is wrong, incomplete, or hidden by furniture, trust the source photo. "
+    "Do not copy any guide lines into the finished image."
+)
+
+
+type FurniturePlan = Literal["preserve", "keep", "replace", "rearrange", "refurnish"]
+
+REPLACE_FURNITURE = (
+    "Replace the main movable furniture with different pieces suited to the brief. "
+    "Before generating, inventory each major freestanding piece by position and function. "
+    "For every replacement choose a specific new design, including its body, support system "
+    "and silhouette. Compare it mentally to the original without relying on color. "
+    "A different sofa could be modular with a low continuous back instead of a classic rolled-arm frame. "
+    "For tall storage, preserve hanging space and capacity while changing the overall cabinet design. "
+    "Do not copy the existing body and merely swap handles, feet, fabric or finish."
+)
+FURNITURE_INSTRUCTIONS: dict[FurniturePlan, str] = {
+    "preserve": "Keep all movable furniture as photographed, including its identity, finish, "
+    "upholstery, hardware, position and orientation. Apply the style through requested changes around it.",
+    "keep": "Refinish the actual existing pieces in place. Preserve each frame, silhouette, "
+    "dimensions, door arrangement, position and orientation. Make a visible change to the requested "
+    "finish, upholstery or hardware. Preserve recognizable details on each original piece.",
+    "replace": REPLACE_FURNITURE + " Keep the broad furniture layout.",
+    "rearrange": "Make a new arrangement using the existing furniture. Preserve recognizable "
+    "bodies, finishes and upholstery. Move or turn major pieces to create a visibly different "
+    "grouping while keeping doors, heating and walking paths accessible.",
+    "refurnish": REPLACE_FURNITURE
+    + " Design a new arrangement too. Change the grouping or "
+    "orientation of the main pieces according to use, views and walking paths.",
+}
+
+
+def room_edit_prompt(
+    requested_change: str, *, refining: bool, furniture: FurniturePlan | None = None
+) -> str:
+    scope = (
+        "Use the selected variant as the source. Apply only the requested detail change. "
+        "Preserve its other finishes, furniture, object placement, and lighting."
+        if refining
+        else "Create a coherent, photoreal room proposal. Choose finishes and movable furniture "
+        "that suit the requested direction, room proportions, and clear walking paths. "
+        "Keep existing built-in fixtures unless the request specifically changes them. "
+        "A request for entirely new furniture means visibly different pieces. Preserve each "
+        "piece's purpose and usable capacity unless the user asks for a different function. "
+        "A full-height wardrobe with hanging storage needs another full-height wardrobe; "
+        "a low dresser cannot serve that function."
+    )
+    if furniture and not refining:
+        scope += (
+            " The user explicitly selected this furniture treatment: "
+            + FURNITURE_INSTRUCTIONS[furniture]
+        )
+        scope += (
+            " Apply it to every applicable piece except those the written brief explicitly singles "
+            "out for a different treatment. Style and material suggestions describe the replacement "
+            "pieces when replacement is selected."
+        )
+    elif not refining:
+        scope += (
+            " Follow the written brief for which pieces to keep, replace or rearrange."
+        )
+    return (
+        "Edit within these fixed constraints: preserve the exact viewpoint, crop, scale, and lens "
+        "perspective. Keep the room shape, proportions, all visible wall, floor and ceiling "
+        "junctions, and the count and positions of doors and windows. The source photo defines "
+        "the architecture. Keep visible radiators, pipes, valves, and vents in place with clear "
+        "access. Trace each visible windowsill from its left end to its right end. Preserve its "
+        "projection, thickness and both returns. Follow visible heating risers, supply and return "
+        "pipes through every bend and valve to their original endpoints. Keep those runs visible, "
+        "connected and accessible, including narrow sections against a wall. These constraints take precedence over the requested decoration. "
+        "Return one clean photoreal image without annotations.\n\n"
+        f"{scope}\n\nRequested room change:\n{requested_change.strip()}"
+    )
 
 
 def style_mask(
@@ -40,6 +118,29 @@ def style_guide(original: Image.Image, allowed: Image.Image) -> Image.Image:
     guide = original.convert("RGB")
     guide.paste("#ffd14a", mask=allowed.point([0] * 255 + [110]))
     return guide
+
+
+def frame_has_edit(
+    frame: Image.Image, frame_mask: Image.Image, candidate: Image.Image
+) -> bool:
+    editable = frame_mask.resize(candidate.size, Image.Resampling.NEAREST)
+    bounds = editable.getbbox()
+    if bounds is None:
+        return False
+
+    edited = candidate.crop(bounds).convert("RGB")
+    protected = ImageChops.invert(editable.crop(bounds))
+    filters = (
+        (Image.Resampling.NEAREST,)
+        if frame.size == candidate.size
+        else tuple(Image.Resampling)
+    )
+    for resampling in filters:
+        reference = frame.resize(candidate.size, resampling).crop(bounds)
+        reference.paste(edited, mask=protected)
+        if ImageChops.difference(reference, edited).getbbox() is None:
+            return False
+    return True
 
 
 def composite_style(

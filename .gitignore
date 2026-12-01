@@ -12,3 +12,9 @@ node_modules/
 
 /frontend/test-results/
 /frontend/playwright-report/
+
+# Local design-tool cache and private runtime configuration
+.impeccable/
+.env
+.env.*
+!.env.example

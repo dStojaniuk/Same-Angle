@@ -12,7 +12,7 @@ test("checks held-out edges and compares one arrangement projected from the fitt
       return fetchPhoto(input, init);
     };
   });
-  await page.goto("/");
+  await page.goto("/editor");
   const image = await page.evaluate(() => {
     const canvas = document.createElement("canvas");
     canvas.width = 1000;
@@ -27,6 +27,7 @@ test("checks held-out edges and compares one arrangement projected from the fitt
     mimeType: "image/png",
     buffer: Buffer.from(image, "base64"),
   });
+  await page.getByRole("button", { name: "Save project", exact: true }).click();
   await expect(page.getByRole("img", { name: "synthetic-room.png" })).toBeVisible();
 
   async function clickAt(label: string, [x, y]: number[]) {

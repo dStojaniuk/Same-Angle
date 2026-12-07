@@ -1,5 +1,11 @@
 import type { FloorDraft } from "./floorDraft";
-import { isRoomGeometry, type RoomGeometry, type FurniturePlan } from "./roomRedesign";
+import {
+  isRoomGeometry,
+  type FurniturePlan,
+  type RoomEdge,
+  type RoomGeometry,
+  type RoomGuide,
+} from "./roomRedesign";
 
 export type SavedVariant = {
   id: string;
@@ -9,6 +15,8 @@ export type SavedVariant = {
   parentId?: string;
   reviewNotes?: string[];
   furniture?: FurniturePlan;
+  guides?: RoomGuide[];
+  estimatedEdges?: RoomEdge[];
 };
 
 type VariantDetails = Omit<SavedVariant, "image">;
@@ -17,6 +25,7 @@ export type SavedProject = {
   id: string;
   name: string;
   geometry?: RoomGeometry;
+  guides?: RoomGuide[];
   original: Blob;
   variants?: SavedVariant[];
   thumbnail?: string;
@@ -211,7 +220,7 @@ export async function copyConflictedDraft({
   original,
   variants,
   ...draft
-}: SavedProject): Promise<{ copy: SavedProject; saved: SavedProject } | undefined> {
+}: SavedProject): Promise<{ copy: SavedProject; saved?: SavedProject }> {
   const copy = {
     ...draft,
     id: crypto.randomUUID(),
@@ -230,29 +239,19 @@ export async function copyConflictedDraft({
     const rooms = transaction.objectStore(projectStore);
     const photos = transaction.objectStore(photoStore);
     const readSaved = readProject(transaction, draft.id);
-    const savedRoom: IDBRequest<ProjectDraft | undefined> = rooms.get(draft.id);
-    const savedOriginal: IDBRequest<OriginalPhoto | undefined> = photos.get(draft.id);
+    const { geometry, ...metadata } = copy;
+    if (geometry) photos.add({ id: `geometry:${copy.id}`, geometry });
+    rooms.add({
+      ...metadata,
+      hasGeometry: Boolean(geometry),
+      variants: storedVariants.map(({ details }) => details),
+    });
+    photos.add({ id: copy.id, original: storedOriginal });
+    for (const { details, image } of storedVariants) {
+      photos.add({ id: designRecordId(copy.id, details.id), image });
+    }
 
-    savedOriginal.onsuccess = () => {
-      if (!savedRoom.result || !savedOriginal.result) return;
-
-      const { geometry, ...metadata } = copy;
-      if (geometry) photos.add({ id: `geometry:${copy.id}`, geometry });
-      rooms.add({
-        ...metadata,
-        hasGeometry: Boolean(geometry),
-        variants: storedVariants.map(({ details }) => details),
-      });
-      photos.add({ id: copy.id, original: storedOriginal });
-      for (const { details, image } of storedVariants) {
-        photos.add({ id: designRecordId(copy.id, details.id), image });
-      }
-    };
-
-    return () => {
-      const saved = readSaved();
-      return saved && { copy: { ...copy, original, variants }, saved };
-    };
+    return () => ({ copy: { ...copy, original, variants }, saved: readSaved() });
   });
 }
 

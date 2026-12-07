@@ -261,7 +261,7 @@ test("reopens the latest saved outline after a conflict and keeps the local draf
   await expect(page.getByText("Saved in this browser")).toBeVisible();
   await stale.bringToFront();
   await stale.getByRole("button", { name: "Floor point 1" }).press("Shift+ArrowRight");
-  await expect(stale.getByText("Unsaved: a newer version was saved in another tab.")).toBeVisible();
+  await expect(stale.getByText("Unsaved: this project changed in another tab.")).toBeVisible();
   const draftPoint = stale.getByRole("button", { name: "Floor point 1" });
   const localX = await draftPoint.evaluate(pointX);
   expect(localX).toBeGreaterThan(50);

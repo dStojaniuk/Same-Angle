@@ -1,29 +1,22 @@
 import { useEffect, useState } from "react";
 
-const phases = {
-  preparing: {
-    title: "Preparing your photo",
-    description: "Getting the photo and any room guides ready.",
-  },
-  rendering: {
-    title: "Creating your design",
-    description: "Waiting for the image renderer to return your design.",
-  },
-  checking: {
-    title: "Checking the result",
-    description: "Opening the image and checking the original framing size.",
-  },
-} as const;
+import type { CodexRenderPhase } from "./roomRedesign";
 
-export type RenderPhase = keyof typeof phases;
+export type RenderPhase = CodexRenderPhase | "rendering" | "checking";
 
-const renderSteps = [
-  ["preparing", "Prepare"],
-  ["rendering", "Render"],
-  ["checking", "Review"],
-] as const;
+const phaseLabels: Record<RenderPhase, string> = {
+  preparing: "Preparing your photo",
+  planning: "Planning the layout",
+  rendering: "Creating your design",
+  generating: "Codex is generating",
+  reviewing: "Codex is reviewing",
+  retrying: "Codex is retrying",
+  reviewing_retry: "Reviewing the retry",
+  finishing: "Preparing the result",
+  checking: "Opening the design",
+};
 
-export function RenderProgress({ phase }: { phase: RenderPhase }) {
+export function RenderProgress({ phase, onStop }: { phase: RenderPhase; onStop: () => void }) {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
   useEffect(() => {
@@ -34,34 +27,20 @@ export function RenderProgress({ phase }: { phase: RenderPhase }) {
     return () => window.clearInterval(timer);
   }, []);
 
-  const step = renderSteps.findIndex(([key]) => key === phase);
   const minutes = Math.floor(elapsedSeconds / 60);
   const seconds = String(elapsedSeconds % 60).padStart(2, "0");
 
   return (
     <section className="studio-progress" aria-label="Design progress">
       <div className="studio-progress-heading">
-        <output>{phases[phase].title}</output>
+        <output>{phaseLabels[phase]}</output>
         <span aria-hidden="true">
           {minutes}:{seconds}
         </span>
       </div>
-      <p>{phases[phase].description}</p>
-      <ol className="studio-progress-steps" aria-label="Render stages">
-        {renderSteps.map(([key, label], index) => (
-          <li
-            key={key}
-            aria-current={key === phase ? "step" : undefined}
-            data-complete={index < step || undefined}
-          >
-            {label}
-          </li>
-        ))}
-      </ol>
+      <button className="studio-quiet" type="button" onClick={onStop}>
+        Stop waiting
+      </button>
     </section>
   );
-}
-
-export function renderPhaseTitle(phase: RenderPhase): string {
-  return phases[phase].title;
 }

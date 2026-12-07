@@ -1,12 +1,13 @@
 from importlib import import_module
-from os import getenv
-from pathlib import Path
+from logging import getLogger
 from typing import Any, Literal, NamedTuple
 
 from PIL import Image
 
 from same_angle.floor_depth import _estimate
 from same_angle.room_semantics import FLOOR, RUG, WALL, room_labels, visible_wall_mask
+
+logger = getLogger(__name__)
 
 type Vec2 = tuple[float, float]
 type Edge = tuple[Vec2, Vec2]
@@ -20,17 +21,17 @@ class Plane(NamedTuple):
     indices: Any
 
 
-def checkpoint_path() -> str | None:
-    path = getenv("DEPTH_MODEL_FILE")
-    return path if path and Path(path).is_file() else None
-
-
 def analyze_room(photo: Image.Image, checkpoint: str) -> dict[str, Any]:
     working = photo.convert("RGB")
     working.thumbnail((768, 768))
     estimate = _estimate(working, checkpoint)
     height, width = estimate["depth"].shape
-    labels = room_labels(working, (width, height), checkpoint)
+    try:
+        labels = room_labels(working, (width, height), checkpoint)
+    except Exception:
+        # Semantic labels can refine the estimate, but depth does not depend on them.
+        logger.exception("Room labels are unavailable")
+        labels = None
     geometry = geometry_from_depth(estimate, labels)
     if labels is not None:
         geometry["visibleWallMask"] = visible_wall_mask(labels)

@@ -32,7 +32,7 @@ Oxfmt puts side-effect imports first and preserves their relative order. It then
 
 Run `bun run test` from `frontend/` for the unit tests. They use Playwright's test runner without starting a browser or server.
 
-From `frontend/`, run `bunx playwright install chromium` once, then `bun run test:e2e`. Playwright starts Vite on port 4182 and the Python renderer on port 8765. It checks the editor with synthetic images. Use those ports for one checkout at a time.
+From `frontend/`, run `bunx playwright install chromium` once, then `bun run test:e2e`. Playwright starts Vite on port 4182 and the Python renderer on port 8765. It checks the editor with synthetic images. To run alongside another checkout, choose two free ports, for example `E2E_STUDIO_PORT=4183 E2E_RENDERER_PORT=8769 bun run test:e2e`.
 
 ### VS Code
 

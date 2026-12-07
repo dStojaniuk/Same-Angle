@@ -1,22 +1,30 @@
+from asyncio import CancelledError, create_task
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from io import BytesIO
 from json import dumps
 from math import ceil, floor
 from struct import unpack
+from threading import Event
 from typing import Annotated, BinaryIO, Literal
+from uuid import UUID
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
-from PIL import Image, ImageChops, ImageDraw, ImageOps
+from PIL import Image, ImageChops, ImageOps
 from PIL.PngImagePlugin import PngImageFile
 from pydantic import BaseModel, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
 
+from same_angle.architecture_guards import GuideStroke, find_architecture_guards
 from same_angle.codex_provider import (
     NO_EDIT_MESSAGE,
     CodexProviderError,
+    CodexRenderProgress,
     RoomDraftNeedsReview,
     codex_status,
     edit_with_codex,
+    room_generation_cancellation,
 )
 from same_angle.floor import (
     FloorGeometryError,
@@ -27,11 +35,17 @@ from same_angle.floor import (
     render_floor,
     validate_polygon,
 )
-from same_angle.floor_depth import depth_hint
+from same_angle.floor_depth import checkpoint_path, depth_hint
 from same_angle.quick_floor import requests_oak, suggest_floor
-from same_angle.room_geometry import Edge, analyze_room, checkpoint_path
+from same_angle.redesign_guides import (
+    ClearanceGuide,
+    PerspectiveEdge,
+    RedesignPlan,
+    perspective_constraints,
+    structure_guide_image,
+)
+from same_angle.room_geometry import analyze_room
 from same_angle.style import (
-    FurniturePlan,
     composite_style,
     room_edit_prompt,
     style_mask,
@@ -58,6 +72,7 @@ STYLE_PATH = "/api/style-render"
 ROOM_ANALYSIS_PATH = "/api/room-analysis"
 ROOM_REDESIGN_PATH = "/api/room-redesign"
 MAX_STYLE_PLAN_BYTES = 32 * 1024
+active_codex_renders: dict[UUID, CodexRenderProgress] = {}
 
 type Coordinate = Annotated[int, Field(ge=0, strict=True)]
 type Point = tuple[Coordinate, Coordinate]
@@ -91,20 +106,6 @@ class StylePlan(BaseModel):
     protected: Regions
     prompt: Annotated[str, Field(min_length=1, max_length=2000)]
     feather_edges: Annotated[bool, Field(strict=True)] = True
-
-
-type Fraction = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
-type ImagePoint = tuple[Fraction, Fraction]
-
-
-class RedesignPlan(BaseModel):
-    furniture: FurniturePlan | None = None
-    prompt: Annotated[str, Field(min_length=1, max_length=2000)]
-    edges: Annotated[list[tuple[ImagePoint, ImagePoint]], Field(max_length=6)] = Field(
-        default_factory=list
-    )
-    refining: bool = False
-    region: tuple[Fraction, Fraction, Fraction, Fraction] | None = None
 
 
 def _has_cicp(file: BinaryIO) -> bool:
@@ -244,22 +245,6 @@ def room_analysis(
     return JSONResponse(geometry, headers={"Cache-Control": "no-store"})
 
 
-def _structure_guide(original: Image.Image, edges: list[Edge]) -> Image.Image | None:
-    if not edges:
-        return None
-    guide = original.convert("RGB")
-    guide.thumbnail((1024, 1024))
-    drawing = ImageDraw.Draw(guide)
-    for edge in edges:
-        points = [
-            (round(x * (guide.width - 1)), round(y * (guide.height - 1)))
-            for x, y in edge
-        ]
-        drawing.line(points, fill=(18, 27, 24), width=6)
-        drawing.line(points, fill=(114, 255, 198), width=3)
-    return guide
-
-
 def _room_edit_mask(size: tuple[int, int], plan: RedesignPlan) -> Image.Image:
     if plan.region is None:
         return Image.new("L", size, 255)
@@ -283,12 +268,66 @@ def _room_edit_mask(size: tuple[int, int], plan: RedesignPlan) -> Image.Image:
     return allowed
 
 
+@app.get(f"{ROOM_REDESIGN_PATH}/progress/{{generation_id}}")
+async def room_redesign_progress(request: Request, generation_id: UUID) -> Response:
+    if not _local_browser_request(request):
+        raise HTTPException(403, "Open the Same Angle editor on localhost.")
+    headers = {"Cache-Control": "no-store"}
+    progress = active_codex_renders.get(generation_id)
+    if progress is None:
+        return Response(status_code=204, headers=headers)
+    return JSONResponse({"phase": progress.phase}, headers=headers)
+
+
 @app.post(ROOM_REDESIGN_PATH, response_class=Response)
-def room_redesign(
+async def render_room_redesign(
     request: Request,
     photo: Annotated[UploadFile, File()],
     plan: Annotated[str, Form(max_length=MAX_PLAN_BYTES)],
     provider: Annotated[Literal["codex", "openai"], Form()] = "codex",
+    generation_id: Annotated[UUID | None, Form()] = None,
+) -> Response:
+    if provider != "codex":
+        return await run_in_threadpool(room_redesign, request, photo, plan, provider)
+
+    if not _local_browser_request(request):
+        raise HTTPException(403, "Open the Same Angle editor on localhost.")
+    progress = CodexRenderProgress()
+    if generation_id is not None:
+        if generation_id in active_codex_renders:
+            raise HTTPException(409, "This render is already running.")
+        active_codex_renders[generation_id] = progress
+
+    cancelled = Event()
+    token = room_generation_cancellation.set(cancelled)
+
+    async def watch_disconnect() -> None:
+        # FastAPI reads the multipart upload before calling this route.
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+        cancelled.set()
+
+    watcher = create_task(watch_disconnect())
+    try:
+        return await run_in_threadpool(
+            room_redesign, request, photo, plan, provider, progress
+        )
+    finally:
+        if generation_id is not None:
+            del active_codex_renders[generation_id]
+        cancelled.set()
+        watcher.cancel()
+        room_generation_cancellation.reset(token)
+        with suppress(CancelledError):
+            await watcher
+
+
+def room_redesign(
+    request: Request,
+    photo: UploadFile,
+    plan: str,
+    provider: Literal["codex", "openai"] = "codex",
+    progress: CodexRenderProgress | None = None,
 ) -> Response:
     if not _local_browser_request(request):
         raise HTTPException(403, "Open the Same Angle editor on localhost.")
@@ -299,6 +338,16 @@ def room_redesign(
     except ValueError as error:
         raise HTTPException(422, "Describe the requested room change.") from error
 
+    for guide in approved.guides:
+        if isinstance(guide, ClearanceGuide):
+            left, top, right, bottom = guide.region
+            if left >= right or top >= bottom:
+                raise HTTPException(422, "Draw a valid keep-clear area.")
+        elif guide.edge[0] == guide.edge[1]:
+            raise HTTPException(
+                422, "Give each perspective guide two different endpoints."
+            )
+
     source = _read_room_photo(photo)
     allowed = _room_edit_mask(source.size, approved)
     no_change = (
@@ -307,20 +356,30 @@ def room_redesign(
     prompt = room_edit_prompt(
         approved.prompt, refining=approved.refining, furniture=approved.furniture
     )
-    # Analysis belongs to the original photo. A refinement uses a different source image.
-    guide = None if approved.refining else _structure_guide(source, approved.edges)
+    if approved.guides and not approved.refining:
+        prompt = f"{perspective_constraints(approved.guides)}\n\n{prompt}"
+    structure_guide = structure_guide_image(source, approved)
     headers = {"Cache-Control": "no-store"}
     try:
         if provider == "codex":
+            guards = find_architecture_guards(
+                [
+                    GuideStroke(number, guide.kind, guide.edge)
+                    for number, guide in enumerate(approved.guides, 1)
+                    if isinstance(guide, PerspectiveEdge) and not approved.refining
+                ]
+            )
             try:
                 edited = edit_with_codex(
                     source,
                     allowed,
                     prompt,
-                    structure_guide=guide,
+                    structure_guide=structure_guide,
+                    architecture_guards=guards,
                     review_room=not approved.refining,
                     plan_layout=not approved.refining
                     and approved.furniture in ("refurnish", "rearrange"),
+                    progress=progress,
                 )
             except RoomDraftNeedsReview as draft:
                 edited = draft.candidate
@@ -341,10 +400,12 @@ def room_redesign(
                         allowed,
                         prompt,
                         require_change=True,
-                        structure_guide=guide,
+                        structure_guide=structure_guide,
                     )
                 )
             )
+        if progress is not None:
+            progress.phase = "finishing"
         result = composite_style(
             source, edited, allowed, feather_edges=approved.region is not None
         )

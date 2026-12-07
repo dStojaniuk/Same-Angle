@@ -126,6 +126,9 @@ test("saves the photo and its analysis on request, reopens offline and deletes b
   });
   await page.goto("/");
   await page.getByLabel("Room photo").setInputFiles("tests/fixtures/rotated-room.jpg");
+  await expect(page.locator(".studio-guides line")).toHaveCount(0);
+  await page.getByText("Room layout", { exact: true }).click();
+  await page.getByRole("button", { name: "Show guides", exact: true }).click();
   await expect(page.locator(".studio-guides line")).toBeVisible();
   const projects = page.getByRole("button", { name: "Saved projects" });
   await projects.click();
@@ -136,6 +139,9 @@ test("saves the photo and its analysis on request, reopens offline and deletes b
   await page.reload();
   await projects.click();
   await page.getByRole("button", { name: /^rotated-room.jpg/ }).click();
+  await expect(page.locator(".studio-guides line")).toHaveCount(0);
+  await page.getByText("Room layout", { exact: true }).click();
+  await page.getByRole("button", { name: "Show guides", exact: true }).click();
   await expect(page.locator(".studio-guides line")).toBeVisible();
   expect(reads).toBe(1);
   await projects.click();
@@ -162,4 +168,34 @@ test("saves the photo and its analysis on request, reopens offline and deletes b
     ).finally(() => db.close());
   });
   expect(counts).toEqual([0, 0]);
+});
+
+test("keeps local edits in a new project after another tab deleted the original", async ({
+  page,
+  context,
+}) => {
+  await page.goto("/editor");
+  await page.getByLabel("Room photo").setInputFiles("tests/fixtures/rotated-room.jpg");
+  await page.getByRole("button", { name: "Save project", exact: true }).click();
+  await expect(page.getByText("Saved in this browser")).toBeVisible();
+
+  const other = await context.newPage();
+  await other.goto("/");
+  await other.getByRole("button", { name: "Saved projects" }).click();
+  other.once("dialog", (dialog) => dialog.accept());
+  await other.getByRole("button", { name: "Delete rotated-room.jpg" }).click();
+  await expect(other.getByText("Open a photo to start a project.")).toBeVisible();
+
+  await page.bringToFront();
+  await page.getByRole("button", { name: "Add floor point" }).press("Enter");
+  await expect(page.getByText("Unsaved: this project changed in another tab.")).toBeVisible();
+  await page.getByRole("button", { name: "Save draft copy and open saved version" }).click();
+  await expect(page.getByRole("img", { name: "rotated-room.jpg (local draft)" })).toBeVisible();
+  await expect(page.getByText("Saved in this browser")).toBeVisible();
+
+  await page.reload();
+  await page.getByRole("button", { name: "Saved projects" }).click();
+  await expect(page.getByRole("button", { name: /^Delete rotated-room\.jpg$/ })).toHaveCount(0);
+  await page.getByRole("button", { name: /^rotated-room\.jpg \(local draft\)/ }).click();
+  await expect(page.getByRole("button", { name: "Floor point 1" })).toBeVisible();
 });

@@ -4,17 +4,45 @@ import re
 import shutil
 import signal
 import subprocess
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Event, Lock
+from time import monotonic
 from typing import Literal
 from uuid import UUID
 
 from PIL import Image, ImageOps
 
-from same_angle.style import STRUCTURE_GUIDE_INSTRUCTIONS, frame_has_edit, style_guide
+from same_angle.architecture_guards import (
+    ArchitectureGuard,
+    architecture_reference,
+    guard_instructions,
+)
+from same_angle.style import (
+    STRUCTURE_GUIDE_INSTRUCTIONS,
+    frame_has_edit,
+    prepare_style_candidate,
+    style_guide,
+)
 
 type CodexStatus = Literal["missing", "login_required", "ready", "unavailable"]
+type CodexRenderPhase = Literal[
+    "preparing",
+    "planning",
+    "generating",
+    "reviewing",
+    "retrying",
+    "reviewing_retry",
+    "finishing",
+]
+
+
+@dataclass
+class CodexRenderProgress:
+    phase: CodexRenderPhase = "preparing"
+
 
 GENERATION_TIMEOUT_SECONDS = 600
 LOGIN_TIMEOUT_SECONDS = 5
@@ -25,6 +53,9 @@ NO_EDIT_MESSAGE = (
     "Codex did not change the editable area. Adjust the prompt or masks and try again."
 )
 generation_lock = Lock()
+room_generation_cancellation: ContextVar[Event | None] = ContextVar(
+    "room_generation_cancellation", default=None
+)
 
 EDIT_INSTRUCTIONS = """Use the built-in image generation tool exactly once.
 The first attachment is the source. Yellow on the second attachment marks the editable area.
@@ -40,6 +71,11 @@ class CodexProviderError(Exception):
     def __init__(self, message: str, status_code: int = 503) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+
+class CodexGenerationCancelled(CodexProviderError):
+    def __init__(self) -> None:
+        super().__init__("The local room redesign was cancelled.", 499)
 
 
 class RoomDraftNeedsReview(CodexProviderError):
@@ -62,16 +98,7 @@ def _session_environment() -> dict[str, str]:
 
 def _login_status(executable: str) -> CodexStatus:
     try:
-        result = subprocess.run(
-            [executable, "login", "status"],
-            check=False,
-            env=_session_environment(),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=LOGIN_TIMEOUT_SECONDS,
-        )
+        result = _run_cli([executable, "login", "status"], None, LOGIN_TIMEOUT_SECONDS)
     except (OSError, subprocess.TimeoutExpired):
         return "unavailable"
     if result.returncode == 0 and "Logged in using ChatGPT" in (
@@ -88,7 +115,13 @@ def codex_status() -> CodexStatus | None:
     return _login_status(executable) if executable else "missing"
 
 
-def _run_generation(command: list[str], directory: Path) -> str:
+def _run_cli(
+    command: list[str], directory: Path | None, timeout_seconds: float
+) -> subprocess.CompletedProcess[str]:
+    cancellation = room_generation_cancellation.get()
+    if cancellation is not None and cancellation.is_set():
+        raise CodexGenerationCancelled()
+
     with subprocess.Popen(
         command,
         cwd=directory,
@@ -100,25 +133,45 @@ def _run_generation(command: list[str], directory: Path) -> str:
         errors="replace",
         start_new_session=True,
     ) as process:
+        deadline = monotonic() + timeout_seconds
         try:
-            stdout, stderr = process.communicate(timeout=GENERATION_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired as error:
+            while True:
+                if cancellation is not None and cancellation.is_set():
+                    raise CodexGenerationCancelled()
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(command, timeout_seconds)
+                timeout = min(remaining, 0.2) if cancellation is not None else remaining
+                try:
+                    stdout, stderr = process.communicate(timeout=timeout)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        except (CodexProviderError, subprocess.TimeoutExpired):
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             process.communicate()
-            raise CodexProviderError("Codex generation timed out.", 504) from error
+            raise
 
-    if process.returncode:
-        diagnostics = (stdout + stderr).lower()
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def _run_generation(command: list[str], directory: Path) -> str:
+    try:
+        result = _run_cli(command, directory, GENERATION_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as error:
+        raise CodexProviderError("Codex generation timed out.", 504) from error
+    if result.returncode:
+        diagnostics = (result.stdout + result.stderr).lower()
         if re.search(
             r"\b(?:rate limit|usage limit|(?:status(?: code)?|http)[: ]+429)\b",
             diagnostics,
         ):
             raise CodexProviderError("Your Codex generation limit was reached.", 429)
         raise CodexProviderError("Codex could not complete the image generation.")
-    return stdout
+    return result.stdout
 
 
 def _native_image(events: str, images_directory: Path) -> Path:
@@ -162,6 +215,7 @@ def _generate(
     allowed: Image.Image,
     prompt: str,
     structure_guide: Image.Image | None,
+    architecture_details: Image.Image | None = None,
 ) -> Image.Image:
     # A square input gives the provider one explicit frame. Undo only the known padding.
     frame_size = min(1536, max(FRAME_SIZE, *original.size))
@@ -203,6 +257,18 @@ def _generate(
                 + prompt
             )
 
+        detail_attachment: list[str] = []
+        if architecture_details is not None:
+            detail_path = directory / "architecture.png"
+            architecture_details.save(detail_path)
+            detail_attachment = ["-i", str(detail_path)]
+            prompt = (
+                "The final attachment contains matching close-ups of the original and the "
+                "markings. Use it to trace the exact visible boundaries before changing "
+                "the finishes. The close-ups are reference only. Return the original "
+                "full framing without any of the marks or labels.\n\n" + prompt
+            )
+
         events = _run_generation(
             [
                 executable,
@@ -224,6 +290,7 @@ def _generate(
                 "-i",
                 str(guide_path),
                 *structure_attachment,
+                *detail_attachment,
                 "--",
                 EDIT_INSTRUCTIONS + prompt,
             ],
@@ -252,7 +319,7 @@ def _generate(
                 raise CodexProviderError(NO_EDIT_MESSAGE, 422)
 
             scale = candidate.width / frame_size
-            return candidate.resize(
+            result = candidate.resize(
                 original.size,
                 Image.Resampling.LANCZOS,
                 box=(
@@ -262,6 +329,12 @@ def _generate(
                     (top + content.height) * scale,
                 ),
             )
+            try:
+                return prepare_style_candidate(original, result)
+            except ValueError as error:
+                raise CodexProviderError(
+                    "Codex did not produce a usable edited image.", 422
+                ) from error
 
 
 def _plan_layout(executable: str, original: Image.Image, brief: str) -> str:
@@ -309,32 +382,105 @@ def _plan_layout(executable: str, original: Image.Image, brief: str) -> str:
         return (directory / "layout.txt").read_text().strip()[:4000]
 
 
+@dataclass(frozen=True)
+class ArchitectureIssue:
+    guard_id: int
+    severity: int
+    detail: str
+
+
+@dataclass(frozen=True)
+class RoomReview:
+    defects: list[str]
+    clearance_violations: list[str]
+    architecture_violations: list[ArchitectureIssue] = field(default_factory=list)
+
+    @property
+    def notes(self) -> list[str]:
+        return [issue.detail for issue in self.architecture_violations] + (
+            self.clearance_violations + self.defects
+        )
+
+    @property
+    def architecture_cost(self) -> tuple[int, int]:
+        severities = [issue.severity for issue in self.architecture_violations]
+        return max(severities, default=0), sum(severities)
+
+
 def _review_room(
-    executable: str, original: Image.Image, candidate: Image.Image, prompt: str
-) -> list[str]:
+    executable: str,
+    original: Image.Image,
+    candidate: Image.Image,
+    prompt: str,
+    guards: tuple[ArchitectureGuard, ...] = (),
+) -> RoomReview:
     with TemporaryDirectory(prefix="same-angle-review-") as workdir:
         directory = Path(workdir)
         for name, image in (("original", original), ("candidate", candidate)):
             image.save(directory / f"{name}.png")
-        schema = {
-            "type": "object",
-            "properties": {
-                "defects": {"type": "array", "items": {"type": "string"}},
-                "furniture": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "piece": {"type": "string"},
-                            "observation": {"type": "string"},
-                            "matches_request": {"type": "boolean"},
-                        },
-                        "required": ["piece", "observation", "matches_request"],
-                        "additionalProperties": False,
+        properties: dict[str, object] = {
+            "defects": {"type": "array", "items": {"type": "string"}},
+            "clearance_violations": {"type": "array", "items": {"type": "string"}},
+            "furniture": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "piece": {"type": "string"},
+                        "observation": {"type": "string"},
+                        "matches_request": {"type": "boolean"},
                     },
+                    "required": ["piece", "observation", "matches_request"],
+                    "additionalProperties": False,
                 },
             },
-            "required": ["defects", "furniture"],
+        }
+        reference_args: list[str] = []
+        architecture_criteria = ""
+        if guards:
+            architecture_reference(original, guards, candidate).save(
+                directory / "comparison.png"
+            )
+            reference_args = ["-i", "comparison.png"]
+            properties["architecture"] = {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {
+                            "type": "integer",
+                            "enum": list(range(1, len(guards) + 1)),
+                        },
+                        "status": {
+                            "type": "string",
+                            "enum": ["aligned", "shifted", "uncertain", "missing"],
+                        },
+                        "detail": {"type": "string"},
+                    },
+                    "required": ["id", "status", "detail"],
+                    "additionalProperties": False,
+                },
+            }
+            architecture_criteria = (
+                "The third attachment has clean side-by-side crops, with the original on the "
+                "left and candidate on the right, at identical coordinates and scale. "
+                "Check these architecture requirements first. Provide one architecture check "
+                "for every numbered row. Aligned requires a visible physical match along the "
+                "marked runs and at their junction, within about 1% in full-photo coordinates. "
+                "Mark shifted if the geometry exists but moves or tilts away. Mark missing if "
+                "a wall turn becomes one plane, or an opening or its joint disappears. A surface "
+                "seam or a painted mark alone does not count as a wall turn. Seek different "
+                "worktop directions and a visible change of plane. For an opening compare the "
+                "inner silhouette including both arms, not a nearby trim. Mark uncertain when "
+                "the result hides evidence needed to establish a match. Describe the corresponding "
+                "source and candidate details. These architecture requirements are mandatory:\n"
+                + guard_instructions(guards)
+                + "\n\n"
+            )
+        schema = {
+            "type": "object",
+            "properties": properties,
+            "required": list(properties),
             "additionalProperties": False,
         }
         (directory / "schema.json").write_text(json.dumps(schema))
@@ -363,10 +509,25 @@ def _review_room(
                 "original.png",
                 "-i",
                 "candidate.png",
+                *reference_args,
                 "--",
                 "Inspect the first image (original) against the second (proposed edit). "
+                + architecture_criteria
+                + "Compare the two full photos as well. "
                 "Check the actual pixels independently. List concrete visible defects with their "
-                "locations. Inspect both ends of each windowsill, its full span and projection, "
+                "locations. If the brief includes perspective guides, compare each cyan fixed "
+                "edge at its given source coordinates with the same edge in the edit. Report "
+                "a shifted edge or corner even if the new room looks plausible on its own. "
+                "Look for bent cabinet fronts by tracing their long edges across endpoints "
+                "and a midpoint. Check that adjacent fronts on each plane share vanishing "
+                "directions and that worktops turn at the marked junctions. "
+                "For a listed keep-clear area, use its coordinates to check for any new "
+                "cabinet, worktop, or furniture overlapping the rectangle or touching its "
+                "boundary. In clearance_violations name each item and the edge it crosses "
+                "or touches. Put other problems in defects. Return an empty clearance_violations "
+                "list when there are no overlaps or no keep-clear areas. Existing architecture "
+                "and fixtures are allowed inside. "
+                "Inspect both ends of each windowsill, its full span and projection, "
                 "and trace every visible radiator connection, valve and pipe to its endpoint. "
                 "Check camera framing, openings and room shape. Check that requested furniture "
                 "changes occurred, named exceptions remain and storage still performs the same "
@@ -394,13 +555,45 @@ def _review_room(
             ],
             directory,
         )
+        architecture_violations: list[ArchitectureIssue] = []
         try:
             review = json.loads((directory / "review.json").read_text())
+            if guards:
+                checks = review["architecture"]
+                if not isinstance(checks, list) or len(checks) != len(guards):
+                    raise ValueError("Incomplete architecture review")
+                pending = set(range(1, len(guards) + 1))
+                for check in checks:
+                    guard_id, status, detail = (
+                        check["id"],
+                        check["status"],
+                        check["detail"],
+                    )
+                    if (
+                        type(guard_id) is not int
+                        or guard_id not in pending
+                        or not isinstance(detail, str)
+                        or not detail.strip()
+                    ):
+                        raise ValueError("Invalid architecture check")
+                    pending.remove(guard_id)
+                    score = {"aligned": 0, "shifted": 1, "uncertain": 2, "missing": 3}[
+                        status
+                    ]
+                    if score:
+                        label = guards[guard_id - 1].label
+                        architecture_violations.append(
+                            ArchitectureIssue(
+                                guard_id, score, f"{label} {guard_id}: {detail.strip()}"
+                            )
+                        )
             defects = review["defects"]
-            if not isinstance(defects, list) or not all(
-                isinstance(item, str) and item.strip() for item in defects
-            ):
-                raise ValueError("Invalid defect list")
+            clearance_violations = review["clearance_violations"]
+            for notes in (defects, clearance_violations):
+                if not isinstance(notes, list) or not all(
+                    isinstance(item, str) and item.strip() for item in notes
+                ):
+                    raise ValueError("Invalid review notes")
             if not isinstance(review["furniture"], list):
                 raise TypeError("Invalid furniture review")
             for item in review["furniture"]:
@@ -415,7 +608,7 @@ def _review_room(
             raise CodexProviderError(
                 "Codex could not verify the room details."
             ) from error
-        return defects
+        return RoomReview(defects, clearance_violations, architecture_violations)
 
 
 def edit_with_codex(
@@ -424,14 +617,17 @@ def edit_with_codex(
     prompt: str,
     *,
     structure_guide: Image.Image | None = None,
+    architecture_guards: tuple[ArchitectureGuard, ...] = (),
     review_room: bool = False,
     plan_layout: bool = False,
+    progress: CodexRenderProgress | None = None,
 ) -> Image.Image:
     if not codex_enabled():
         raise CodexProviderError("Local Codex generation is disabled.", 403)
     if not generation_lock.acquire(blocking=False):
         raise CodexProviderError("A local Codex generation is already running.", 409)
 
+    progress = progress if progress is not None else CodexRenderProgress()
     try:
         executable = shutil.which("codex")
         if not executable:
@@ -442,17 +638,37 @@ def edit_with_codex(
         if status != "ready":
             raise CodexProviderError("Run codex login and choose ChatGPT.")
         if plan_layout:
+            progress.phase = "planning"
             staging = _plan_layout(executable, original, prompt)
             if staging:
                 prompt += (
                     "\n\nStage the furniture in these target positions. Reveal the floor and walls vacated by the old arrangement. Preserve the architectural junctions wherever still visible.\n"
                     + staging
                 )
-        candidate = _generate(executable, original, allowed, prompt, structure_guide)
+        details = None
+        if architecture_guards:
+            details = architecture_reference(original, architecture_guards)
+            prompt = (
+                "Preserve these architectural junctions before choosing cabinetry, materials "
+                "or lighting. Plan the full image around their source positions and preserve both "
+                "planes at the visible corners of the original.\n"
+                + guard_instructions(architecture_guards)
+                + "\n\n"
+                + prompt
+            )
+        progress.phase = "generating"
+        candidate = _generate(
+            executable, original, allowed, prompt, structure_guide, details
+        )
         if not review_room:
             return candidate
+        progress.phase = "reviewing"
         try:
-            defects = _review_room(executable, original, candidate, prompt)
+            first_review = _review_room(
+                executable, original, candidate, prompt, architecture_guards
+            )
+        except CodexGenerationCancelled:
+            raise
         except CodexProviderError as error:
             raise RoomDraftNeedsReview(
                 candidate,
@@ -460,29 +676,75 @@ def edit_with_codex(
                     "Automatic review was unavailable. Compare the design with the original."
                 ],
             ) from error
-        if defects:
-            corrections = "\n".join(defects)
+        if first_review.notes:
+            corrections = "\n".join(first_review.notes)
+            if first_review.architecture_violations:
+                corrections = (
+                    "Repair the architecture discrepancies first. Establish the missing planes "
+                    "or shifted outlines using the source close-ups, then preserve the allowed "
+                    "design changes in the rest of the room.\n" + corrections
+                )
+            progress.phase = "retrying"
             try:
-                candidate = _generate(
+                revised = _generate(
                     executable,
                     original,
                     allowed,
                     f"{prompt}\n\nCorrect these discrepancies from the previous attempt:\n{corrections}",
                     structure_guide,
+                    details,
                 )
-            except CodexProviderError as error:
-                raise RoomDraftNeedsReview(candidate, defects) from error
+            except CodexGenerationCancelled:
+                raise
+            except (CodexProviderError, OSError, Image.DecompressionBombError) as error:
+                raise RoomDraftNeedsReview(candidate, first_review.notes) from error
+            progress.phase = "reviewing_retry"
             try:
-                defects = _review_room(executable, original, candidate, prompt)
+                revised_review = _review_room(
+                    executable, original, revised, prompt, architecture_guards
+                )
+            except CodexGenerationCancelled:
+                raise
             except CodexProviderError as error:
                 raise RoomDraftNeedsReview(
                     candidate,
                     [
-                        "Automatic review was unavailable after correction. Compare the design with the original."
+                        "Automatic review was unavailable after correction, so the first draft was kept.",
+                        *first_review.notes,
                     ],
                 ) from error
-            if defects:
-                raise RoomDraftNeedsReview(candidate, defects)
+            if (
+                revised_review.clearance_violations
+                and not first_review.clearance_violations
+            ):
+                raise RoomDraftNeedsReview(
+                    candidate,
+                    [
+                        "A retry crossed a keep-clear area, so this draft was kept.",
+                        *first_review.notes,
+                    ],
+                )
+            first_unverified = {
+                issue.guard_id for issue in first_review.architecture_violations
+            }
+            lost_verified_edge = any(
+                issue.guard_id not in first_unverified and issue.severity >= 2
+                for issue in revised_review.architecture_violations
+            )
+            if (
+                lost_verified_edge
+                or revised_review.architecture_cost > first_review.architecture_cost
+            ):
+                raise RoomDraftNeedsReview(
+                    candidate,
+                    [
+                        "The retry moved or lost more of the marked architecture, so the first draft was kept.",
+                        *first_review.notes,
+                    ],
+                )
+            if revised_review.notes:
+                raise RoomDraftNeedsReview(revised, revised_review.notes)
+            return revised
         return candidate
     except (OSError, Image.DecompressionBombError) as error:
         raise CodexProviderError("Codex did not produce a readable PNG.") from error

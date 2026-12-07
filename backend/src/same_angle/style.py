@@ -9,9 +9,11 @@ from same_angle.floor import PixelPoint, rasterize_polygon, validate_polygon
 type Region = Sequence[PixelPoint]
 
 STRUCTURE_GUIDE_INSTRUCTIONS = (
-    "The extra reference with mint lines marks estimated room junctions. "
-    "Use a line only when it agrees with the source photo. "
-    "If a line is wrong, incomplete, or hidden by furniture, trust the source photo. "
+    "In the extra geometry reference, mint marks estimated room junctions. "
+    "If an estimate disagrees with the original, trust the source photo. Cyan marks fixed edges "
+    "chosen on the source; amber marks directions for projecting furniture onto its planes. "
+    "Violet outlines enclose areas that stay clear of all new furniture, cabinets and worktops. "
+    "Preserve fixed edges even if furniture needs more clearance. "
     "Do not copy any guide lines into the finished image."
 )
 
@@ -143,12 +145,8 @@ def frame_has_edit(
     return True
 
 
-def composite_style(
-    original: Image.Image,
-    candidate: Image.Image,
-    allowed: Image.Image,
-    *,
-    feather_edges: bool = True,
+def prepare_style_candidate(
+    original: Image.Image, candidate: Image.Image
 ) -> Image.Image:
     if original.width * candidate.height != candidate.width * original.height:
         raise ValueError("The edited image must have the original aspect ratio.")
@@ -188,6 +186,21 @@ def composite_style(
                 "Convert the images to sRGB before importing the edit."
             ) from error
 
+    if source_profile is None:
+        edited.info.pop("icc_profile", None)
+    else:
+        edited.info["icc_profile"] = source_profile
+    return edited
+
+
+def composite_style(
+    original: Image.Image,
+    candidate: Image.Image,
+    allowed: Image.Image,
+    *,
+    feather_edges: bool = True,
+) -> Image.Image:
+    edited = prepare_style_candidate(original, candidate)
     if edited.size != original.size:
         edited = edited.resize(original.size, Image.Resampling.LANCZOS)
     source = original.convert("RGBA")

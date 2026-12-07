@@ -6,7 +6,7 @@ import { openRoomPhoto, sampleRoom, type RoomPhoto } from "./photo";
 import { PhotoStudio, type StudioVariant } from "./PhotoStudio";
 import { RoomComparison } from "./RoomComparison";
 import { RoomEditor } from "./RoomEditor";
-import type { RoomGeometry } from "./roomRedesign";
+import type { RoomGeometry, RoomGuide } from "./roomRedesign";
 import {
   copyConflictedDraft,
   deleteProject,
@@ -17,7 +17,6 @@ import {
   summarizeProject,
   type ProjectSummary,
   type SavedProject,
-  type SavedVariant,
 } from "./savedProjects";
 
 type SaveSession = { readonly baseRevision: number };
@@ -35,7 +34,7 @@ const saveMessages: Record<SaveState, string> = {
   saving: "Saving project…",
   saved: "Saved in this browser",
   failed: "Project could not be saved in this browser",
-  conflict: "Unsaved: a newer version was saved in another tab.",
+  conflict: "Unsaved: this project changed in another tab.",
 };
 
 function OpeningPhotoLabel({ idle }: { idle: string }) {
@@ -50,7 +49,10 @@ function OpeningPhotoLabel({ idle }: { idle: string }) {
 export function App() {
   const [manual, setManual] = useState(window.location.pathname === "/editor");
   const [welcome, setWelcome] = useState(!manual);
-  const [room, setRoom] = useState<ActiveRoom>({ photo: sampleRoom });
+  const [room, setRoom] = useState<ActiveRoom & { selection: number }>({
+    photo: sampleRoom,
+    selection: 0,
+  });
   const [detectedFloor, setDetectedFloor] = useState<{ photo: RoomPhoto; draft: FloorDraft }>();
   const [opening, setOpening] = useState<PhotoToOpen>();
   const loading = Boolean(opening);
@@ -171,7 +173,8 @@ export function App() {
       change:
         | Pick<SavedProject, "draft">
         | Pick<SavedProject, "variants">
-        | Pick<SavedProject, "geometry">,
+        | Pick<SavedProject, "geometry">
+        | Pick<SavedProject, "guides">,
     ) => {
       if (!room.project) return;
 
@@ -198,22 +201,23 @@ export function App() {
     [updateProject],
   );
   const onVariantsChange = useCallback(
-    (variants: SavedVariant[]) => updateProject({ variants }),
+    (variants: StudioVariant[]) => {
+      const urls = variants.map(({ url }) => url);
+      for (const previous of activeVariantUrls.current) {
+        if (!urls.includes(previous)) URL.revokeObjectURL(previous);
+      }
+      activeVariantUrls.current = urls;
+      updateProject({ variants: variants.map(({ url: _url, ...saved }) => saved) });
+    },
+    [updateProject],
+  );
+  const onGuidesChange = useCallback(
+    (guides: RoomGuide[]) => updateProject({ guides }),
     [updateProject],
   );
 
-  useEffect(() => {
-    const read = projectListRead.current;
-
-    return () => {
-      read.id += 1;
-      requestId.current += 1;
-      if (activeObjectUrl.current) URL.revokeObjectURL(activeObjectUrl.current);
-      activeVariantUrls.current.forEach((url) => URL.revokeObjectURL(url));
-    };
-  }, []);
-
   function selectRoom(next: ActiveRoom) {
+    // Preview URLs live for the selected room, including across React Fast Refresh.
     if (activeObjectUrl.current) URL.revokeObjectURL(activeObjectUrl.current);
 
     activeVariantUrls.current.forEach((url) => URL.revokeObjectURL(url));
@@ -226,7 +230,7 @@ export function App() {
     activeVariantUrls.current = restoredVariants?.map(({ url }) => url) ?? [];
     const floor = next.project?.geometry && detectedFloorDraft(next.project.geometry, next.photo);
     setDetectedFloor(floor ? { photo: next.photo, draft: floor } : undefined);
-    setRoom({ ...next, restoredVariants });
+    setRoom((previous) => ({ ...next, restoredVariants, selection: previous.selection + 1 }));
     setWelcome(false);
     setShowProjects(false);
   }
@@ -239,6 +243,20 @@ export function App() {
     if (!project) throw new Error("The saved project could not be opened. Try again.");
 
     return { project, session: { baseRevision: project.revision ?? 0 } };
+  }
+
+  function confirmReplacingPhoto() {
+    if (!room.unsaved || !room.project) return true;
+    const draft = lastProjectEdits.current.get(room.saveSession);
+    if (!draft) return true;
+    const floorChanged =
+      draft.draft.outline !== room.project.draft.outline ||
+      draft.draft.corners !== room.project.draft.corners;
+    if (!(draft.guides?.length || draft.variants?.length || floorChanged)) return true;
+
+    return window.confirm(
+      "This project has unsaved changes. Replace it and discard them? Choose Cancel to keep working or save the project.",
+    );
   }
 
   async function loadPhoto(source: PhotoToOpen) {
@@ -263,15 +281,12 @@ export function App() {
       const id = selected?.project.id ?? crypto.randomUUID();
       const photo = await openRoomPhoto(original, name, !selected);
       preparedPhoto = photo;
-      if (request !== requestId.current) return;
+      if (request !== requestId.current || !confirmReplacingPhoto()) return;
 
       if (preserveDraft) {
         const recovery = await copyConflictedDraft(preserveDraft.project).catch(() => {
           throw new Error("The draft copy could not be saved. Your draft is still here.");
         });
-        if (!recovery)
-          throw new Error("The saved version could not be opened. Your draft is still here.");
-
         const { copy, saved: stored } = recovery;
         committed.current.set(copy.id, copy);
         if (recentEdits.current.get(id) !== preserveDraft) {
@@ -280,9 +295,11 @@ export function App() {
         }
 
         recentEdits.current.delete(id);
+        if (stored) committed.current.set(id, stored);
+        else committed.current.delete(id);
         setProjects((current) => [
           summarizeProject(copy),
-          summarizeProject(stored),
+          ...(stored ? [summarizeProject(stored)] : []),
           ...(current ?? []).filter((project) => project.id !== id),
         ]);
         setSaveStates((current) => ({ ...current, [id]: "saved" }));
@@ -290,8 +307,13 @@ export function App() {
 
         if (request !== requestId.current) return;
 
+        const project = stored ?? copy;
         focusSelectedHeading.current = true;
-        selectRoom({ photo, project: stored, saveSession: { baseRevision: stored.revision ?? 0 } });
+        selectRoom({
+          photo: { ...photo, name: project.name },
+          project,
+          saveSession: { baseRevision: project.revision ?? 0 },
+        });
       } else if (selected) {
         const lastWrite = committed.current.get(id);
         const newest =
@@ -358,6 +380,8 @@ export function App() {
   }
 
   function openSample() {
+    if (!confirmReplacingPhoto()) return;
+
     requestId.current += 1;
     setOpening(undefined);
     setError("");
@@ -578,13 +602,25 @@ export function App() {
               {uploading ? <OpeningPhotoLabel idle="Open photo" /> : "Open photo"}{" "}
               <span className="action-arrow" aria-hidden="true" />
             </button>
+            {room.project && (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => {
+                  focusSelectedHeading.current = true;
+                  setWelcome(false);
+                }}
+              >
+                Resume current project
+              </button>
+            )}
             <small>JPG or PNG · Up to 25 MiB</small>
           </div>
         </main>
       )}
       <div hidden={!studioVisible} inert={loading || recoveringConflict}>
         <PhotoStudio
-          key={room.photo.url}
+          key={room.selection}
           photo={room.photo}
           headingRef={studioVisible ? focusHeading : undefined}
           active={studioVisible}
@@ -595,13 +631,15 @@ export function App() {
           onOpenSavedVersion={saveState === "conflict" ? openSavedVersion : undefined}
           initialGeometry={room.project?.geometry}
           onGeometry={onGeometry}
+          initialGuides={room.project?.guides}
+          onGuidesChange={onGuidesChange}
           onOpenManual={() => setManual(true)}
         />
       </div>
       <div hidden={!manual}>
         <RoomEditor
           active={manual}
-          key={room.photo.url}
+          key={room.selection}
           photo={room.photo}
           modelFloor={detectedFloor?.photo === room.photo ? detectedFloor.draft : undefined}
           initialDraft={room.project?.draft}

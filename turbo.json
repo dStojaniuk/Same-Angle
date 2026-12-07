@@ -9,6 +9,8 @@
         "ENABLE_CODEX_IMAGEGEN",
         "DEPTH_MODEL_FILE",
         "FLOOR_MODEL_FILE",
+        "SAME_ANGLE_DEPTH_MODEL_FILE",
+        "SAME_ANGLE_FLOOR_MODEL_FILE",
         "ROOM_LABEL_MODEL_FILE",
         "OPENAI_API_KEY",
         "UV_NO_SYNC"

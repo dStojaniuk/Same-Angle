@@ -5,6 +5,11 @@ type Point2 = [number, number];
 type Point3 = [number, number, number];
 export type EditRegion = [left: number, top: number, right: number, bottom: number];
 export type RoomEdge = [Point2, Point2];
+export type RoomGuide =
+  | { kind: "fixed" | "direction"; edge: RoomEdge }
+  | { kind: "clearance"; region: EditRegion };
+export type GuideKind = RoomGuide["kind"];
+export const maxRoomGuides = 12;
 export type RoomSurface = {
   kind: "floor" | "wall";
   vertices: Point3[];
@@ -58,6 +63,17 @@ export const furnitureHelp = {
 } as const;
 export type FurniturePlan = keyof typeof furniturePlans;
 export type RoomProvider = "codex" | "openai";
+
+const codexRenderPhases = [
+  "preparing",
+  "planning",
+  "generating",
+  "reviewing",
+  "retrying",
+  "reviewing_retry",
+  "finishing",
+] as const;
+export type CodexRenderPhase = (typeof codexRenderPhases)[number];
 
 async function photoForm(photo: RoomPhoto, signal: AbortSignal, revision?: Blob) {
   const form = new FormData();
@@ -151,6 +167,32 @@ export function isRoomGeometry(value: unknown): value is RoomGeometry {
   );
 }
 
+function watchCodexProgress(
+  generationId: string,
+  signal: AbortSignal,
+  onProgress: (phase: CodexRenderPhase) => void,
+) {
+  let timer: number | undefined;
+  async function poll() {
+    try {
+      const response = await fetch("/api/room-redesign/progress/" + generationId, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+      });
+      if (response.status === 404 || response.status === 405) return;
+      if (response.status === 200) {
+        const { phase } = (await response.json()) as { phase?: unknown };
+        const confirmed = codexRenderPhases.find((value) => value === phase);
+        if (confirmed && !signal.aborted) onProgress(confirmed);
+      }
+    } catch {
+      // The result request can still finish if a status poll fails.
+    }
+    if (!signal.aborted) timer = window.setTimeout(poll, 1000);
+  }
+  signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
+  void poll();
+}
+
 export async function redesignRoom(
   photo: RoomPhoto,
   prompt: string,
@@ -159,8 +201,10 @@ export async function redesignRoom(
   signal: AbortSignal,
   options: {
     furniture?: FurniturePlan;
+    guides?: RoomGuide[];
     revision?: { image: Blob; region?: EditRegion };
     onRequest: () => void;
+    onProgress: (phase: CodexRenderPhase) => void;
   },
 ) {
   const { revision, onRequest } = options;
@@ -171,16 +215,32 @@ export async function redesignRoom(
     JSON.stringify({
       prompt,
       edges,
+      guides: revision ? undefined : options.guides,
       furniture: options.furniture,
       refining: Boolean(revision),
       region: revision?.region,
     }),
   );
   signal.throwIfAborted();
+  const generationId = provider === "codex" ? crypto.randomUUID() : undefined;
+  const progress = new AbortController();
+  if (generationId) form.set("generation_id", generationId);
   onRequest();
-  const response = await fetch("/api/room-redesign", { method: "POST", body: form, signal });
-  const image = await readRenderedPng(response);
-  const review = response.headers.get("X-Same-Angle-Review");
-  const reviewNotes: string[] | undefined = review ? JSON.parse(review) : undefined;
-  return { image, reviewNotes };
+  try {
+    const render = fetch("/api/room-redesign", { method: "POST", body: form, signal });
+    if (generationId) {
+      watchCodexProgress(
+        generationId,
+        AbortSignal.any([signal, progress.signal]),
+        options.onProgress,
+      );
+    }
+    const response = await render;
+    const image = await readRenderedPng(response);
+    const review = response.headers.get("X-Same-Angle-Review");
+    const reviewNotes: string[] | undefined = review ? JSON.parse(review) : undefined;
+    return { image, reviewNotes };
+  } finally {
+    progress.abort();
+  }
 }

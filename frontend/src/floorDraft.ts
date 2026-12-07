@@ -9,8 +9,10 @@ export function detectedFloorDraft(
   photo: PhotoSize,
 ): FloorDraft | undefined {
   const floor = geometry.surfaces.find((surface) => surface.kind === "floor");
-  const ring = floor?.contours ? floor.contours[0] : floor?.outline;
-  if (!ring || ring.length < 3) return;
+  // A convex hull can hide occlusions, and the editor only accepts one visible contour.
+  if (floor?.contours?.length !== 1) return;
+  const [ring] = floor.contours;
+  if (ring.length < 3) return;
   const count = Math.min(ring.length, MAX_OUTLINE_POINTS);
   const outline = Array.from({ length: count }, (_, i) => {
     const [x, y] = ring[Math.floor((i * ring.length) / count)];
@@ -19,7 +21,7 @@ export function detectedFloorDraft(
     const next = points[(i + 1) % points.length];
     return point.x !== next.x || point.y !== next.y;
   });
-  if (outline.length < 3 || !floor) return;
+  if (outline.length < 3) return;
   return {
     outline,
     corners: geometry.depthPreview ? floorGrid(floor, ring, geometry.depthPreview, photo) : null,
@@ -120,7 +122,11 @@ export function changeDraft(history: DraftHistory, action: DraftAction): DraftHi
       const previous = past.at(-1);
 
       return previous
-        ? { draft: previous, past: past.slice(0, -1), future: [draft, ...future] }
+        ? {
+            draft: { ...previous, edited: true },
+            past: past.slice(0, -1),
+            future: [draft, ...future],
+          }
         : history;
     }
     case "redo": {

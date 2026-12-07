@@ -7,8 +7,12 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const localAddress = "127.0.0.1";
 
+function localSetting(name) {
+  return process.env[name] ?? process.env[`SAME_ANGLE_${name}`];
+}
+
 function readPort(name, fallback) {
-  const value = process.env[name] ?? String(fallback);
+  const value = localSetting(name) ?? String(fallback);
   const port = Number(value);
   if (!/^\d{1,5}$/.test(value) || port < 1 || port > 65535) {
     throw new Error(`${name} must be a port from 1 to 65535.`);
@@ -48,11 +52,11 @@ async function startStudio() {
   const modelHome = join(homedir(), "Library", "Application Support", "Same Angle");
   const python = resolve(
     root,
-    process.env.MODEL_PYTHON ?? join(modelHome, "runtime", "bin", "python"),
+    localSetting("MODEL_PYTHON") ?? join(modelHome, "runtime", "bin", "python"),
   );
   const checkpoint = resolve(
     root,
-    process.env.DEPTH_MODEL_FILE ?? join(modelHome, "models", "moge-vits-normal.pt"),
+    localSetting("DEPTH_MODEL_FILE") ?? join(modelHome, "models", "moge-vits-normal.pt"),
   );
   const frontend = join(root, "frontend");
   const vite = join(frontend, "node_modules", "vite", "bin", "vite.js");
@@ -82,7 +86,7 @@ async function startStudio() {
           ...process.env,
           DEPTH_MODEL_FILE: checkpoint,
           HF_HUB_OFFLINE: "1",
-          ENABLE_CODEX_IMAGEGEN: "0",
+          ENABLE_CODEX_IMAGEGEN: process.env.ENABLE_CODEX_IMAGEGEN === "1" ? "1" : "0",
           OPENAI_API_KEY: "",
         },
       },

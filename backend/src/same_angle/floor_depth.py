@@ -82,9 +82,14 @@ def _off_plane_mask(
     )
 
 
+def checkpoint_path() -> str | None:
+    path = getenv("DEPTH_MODEL_FILE") or getenv("SAME_ANGLE_DEPTH_MODEL_FILE")
+    return path if path and Path(path).is_file() else None
+
+
 def depth_hint(photo: Image.Image, outline: list[PixelPoint]) -> Image.Image | None:
-    checkpoint = getenv("DEPTH_MODEL_FILE")
-    if not checkpoint or not Path(checkpoint).is_file():
+    checkpoint = checkpoint_path()
+    if checkpoint is None:
         raise FileNotFoundError(
             "Configure a local MoGe-2 checkpoint to check the mask."
         )

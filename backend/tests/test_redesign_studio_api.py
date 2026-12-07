@@ -1,12 +1,14 @@
 from io import BytesIO
-from json import dumps
+from json import dumps, loads
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException, Request, UploadFile
 from PIL import Image
 
-from same_angle import api
-from same_angle.codex_provider import RoomDraftNeedsReview
+from same_angle import api, room_geometry, room_semantics
+from same_angle.codex_provider import CodexRenderProgress, RoomDraftNeedsReview
 
 
 def _request(origin: bytes) -> Request:
@@ -44,8 +46,10 @@ def test_redesign_sends_a_structure_guide_without_a_manual_mask(
         prompt: str,
         *,
         structure_guide: Image.Image | None = None,
+        architecture_guards: object = (),
         review_room: bool = False,
         plan_layout: bool = False,
+        progress: CodexRenderProgress | None = None,
     ) -> Image.Image:
         assert review_room
         assert allowed.getextrema() == (255, 255)
@@ -82,8 +86,10 @@ def test_selected_refinement_keeps_every_pixel_outside_the_area(
         prompt: str,
         *,
         structure_guide: Image.Image | None = None,
+        architecture_guards: object = (),
         review_room: bool = False,
         plan_layout: bool = False,
+        progress: CodexRenderProgress | None = None,
     ) -> Image.Image:
         assert not review_room
         assert allowed.getbbox() == (32, 24, 96, 72)
@@ -181,3 +187,105 @@ def test_redesign_returns_a_reviewable_png_with_quality_notes(
     assert response.status_code == 200
     assert response.headers["X-Same-Angle-Review"] == dumps([issue])
     assert bytes(response.body).startswith(b"\x89PNG")
+
+
+def test_manual_guides_replace_estimates_and_distinguish_edges_directions_and_clearance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def edit(
+        original: Image.Image,
+        allowed: Image.Image,
+        prompt: str,
+        **options: object,
+    ) -> Image.Image:
+        assert allowed.getextrema() == (255, 255)
+        guide = options["structure_guide"]
+        assert isinstance(guide, Image.Image)
+        assert guide.getpixel((0, 0)) == original.getpixel((0, 0))
+        assert guide.getpixel((32, 16)) == (56, 206, 241)
+        assert guide.getpixel((100, 48)) == (255, 188, 50)
+        assert guide.getpixel((95, 34)) == (217, 155, 255)
+        assert guide.getpixel((105, 34)) == original.getpixel((105, 34))
+        assert "Fixed edge 1: (25.0%, 0.0%) to (25.0%, 100.0%)" in prompt
+        assert "Surface direction 2: (0.0%, 50.0%) to (100.0%, 50.0%)" in prompt
+        assert "rigid rectangular boxes" in prompt
+        assert "Keep-clear area 3: (75.0%, 25.0%) to (90.0%, 80.0%)" in prompt
+        assert "Keep new cabinetry, worktops, and furniture outside" in prompt
+        return Image.new("RGB", original.size, "teal")
+
+    monkeypatch.setattr(api, "edit_with_codex", edit)
+    response = api.room_redesign(
+        _request(b"http://127.0.0.1:5173"),
+        _photo(),
+        dumps(
+            {
+                "prompt": "Install new cabinets",
+                "edges": [[[0, 0], [1, 1]]],
+                "guides": [
+                    {"kind": "fixed", "edge": [[0.25, 0], [0.25, 1]]},
+                    {"kind": "direction", "edge": [[0, 0.5], [1, 0.5]]},
+                    {"kind": "clearance", "region": [0.75, 0.25, 0.9, 0.8]},
+                ],
+            }
+        ),
+    )
+    assert response.media_type == "image/png"
+
+
+@pytest.mark.parametrize(
+    "guides",
+    [
+        [{"kind": "fixed", "edge": [[0.1, 0.2], [0.1, 0.2]]}],
+        [{"kind": "direction", "edge": [[-0.1, 0.2], [0.5, 0.7]]}],
+        [{"kind": "mask", "edge": [[0.1, 0.2], [0.5, 0.7]]}],
+        [{"kind": "clearance", "region": [0.2, 0.3, 0.2, 0.7]}],
+        [{"kind": "clearance", "region": [0.6, 0.3, 0.2, 0.7]}],
+        [{"kind": "clearance", "region": [0.2, 0.3, 1.1, 0.7]}],
+    ],
+)
+def test_invalid_manual_guides_are_rejected_before_render(
+    monkeypatch: pytest.MonkeyPatch, guides: list[object]
+) -> None:
+    monkeypatch.setattr(
+        api, "edit_with_codex", lambda *args, **kwargs: pytest.fail("Provider called")
+    )
+    with pytest.raises(HTTPException) as error:
+        api.room_redesign(
+            _request(b"http://127.0.0.1:5173"),
+            _photo(),
+            dumps({"prompt": "Install new cabinets", "guides": guides}),
+        )
+    assert error.value.status_code == 422
+
+
+def test_room_analysis_keeps_depth_when_optional_label_runtime_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkpoint = tmp_path / "depth.pt"
+    checkpoint.touch()
+    (tmp_path / "segformer-b5-ade.onnx").touch()
+    monkeypatch.delenv("DEPTH_MODEL_FILE", raising=False)
+    monkeypatch.delenv("ROOM_LABEL_MODEL_FILE", raising=False)
+    monkeypatch.setenv("SAME_ANGLE_DEPTH_MODEL_FILE", str(checkpoint))
+
+    def estimate(photo: Image.Image, path: str) -> dict[str, object]:
+        assert path == str(checkpoint)
+        return {"depth": SimpleNamespace(shape=(16, 16))}
+
+    def unavailable(path: str) -> object:
+        raise ModuleNotFoundError("No module named onnxruntime")
+
+    def geometry(estimate: object, labels: object) -> dict[str, object]:
+        assert labels is None
+        return {"surfaces": [], "edges": [[[0.0, 0.5], [1.0, 0.5]]]}
+
+    monkeypatch.setattr(room_geometry, "_estimate", estimate)
+    monkeypatch.setattr(room_geometry, "geometry_from_depth", geometry)
+    monkeypatch.setattr(room_geometry, "_depth_preview", lambda _: None)
+    monkeypatch.setattr(room_semantics, "_session", unavailable)
+    monkeypatch.setattr(room_semantics, "import_module", lambda _: object())
+    result = api.room_analysis(_request(b"http://127.0.0.1:5173"), _photo())
+    assert loads(bytes(result.body)) == {
+        "surfaces": [],
+        "edges": [[[0.0, 0.5], [1.0, 0.5]]],
+    }

@@ -109,10 +109,10 @@ Show the original and the Natural textures example at the same scale in a workin
 
 ## Working with a room
 
-A new photo opens alongside the design brief. Once proposals exist, the current variant name and view controls sit above the photograph. Comparison settings, refinement, download and geometry inspection sit below. A separate gallery shows each variant as a large image and name. A green rule identifies the selected image.
+A new photo opens alongside the design brief. Once proposals exist, the current variant name and view controls sit above the photograph. Comparison starts with a clean photo. Comparison settings, refinement and download sit directly below it. Review notes and geometry tools open on demand. New variant sits before the gallery. A green rule identifies the selected image.
 
 On narrow screens the frame uses the available width. Variants follow in a two-column gallery. The submit button stays in the form. Opening a brief brings the text field into view. Switching variants retains the unfinished brief within the open room.
 
 ## Connected and local actions
 
-Local projects, the demo and geometry inspection remain available without an image provider. When generation is unavailable, the gallery explains the limitation and the composer shows availability beside its submit action and checks again automatically. Rendering remains an explicit action.
+Local projects, the demo and geometry inspection remain available without an image provider. The composer shows provider availability beside its submit action and checks again automatically. Rendering remains an explicit action.

@@ -1,11 +1,15 @@
+import asyncio
 import sys
 from io import BytesIO
-from json import dumps
+from json import dumps, loads
 from pathlib import Path
+from time import monotonic
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException, Request, UploadFile
 from PIL import Image, ImageDraw
+from starlette.types import Message, Scope
 
 from same_angle import api, codex_provider
 
@@ -298,18 +302,28 @@ def test_room_review_retries_from_original_then_accepts_or_rejects(
     issue = "The right end of the sill is missing."
 
     def generate(
-        _exe: str, source: Image.Image, mask: Image.Image, prompt: str, guide: None
+        _exe: str,
+        source: Image.Image,
+        mask: Image.Image,
+        prompt: str,
+        guide: None,
+        details: None,
     ) -> Image.Image:
         assert source is original and mask is allowed
         prompts.append(prompt)
         return source.copy()
 
     def review(
-        _exe: str, source: Image.Image, candidate: Image.Image, brief: str
-    ) -> list[str]:
+        _exe: str,
+        source: Image.Image,
+        candidate: Image.Image,
+        brief: str,
+        guards: tuple[object, ...],
+    ) -> codex_provider.RoomReview:
         assert source is original and candidate is not original
         assert brief == "Replace my wardrobe"
-        return [] if second_review_passes and len(prompts) == 2 else [issue]
+        defects = [] if second_review_passes and len(prompts) == 2 else [issue]
+        return codex_provider.RoomReview(defects, [])
 
     monkeypatch.setattr(codex_provider, "_generate", generate)
     monkeypatch.setattr(codex_provider, "_review_room", review)
@@ -346,12 +360,327 @@ def test_piece_review_flags_a_refinish_when_replacement_was_requested(
             },
         ]
         (directory / "review.json").write_text(
-            dumps({"defects": [], "furniture": furniture})
+            dumps({"defects": [], "clearance_violations": [], "furniture": furniture})
         )
         return ""
 
     monkeypatch.setattr(codex_provider, "_run_generation", review)
     photo = Image.new("RGB", (64, 48))
-    assert codex_provider._review_room("codex", photo, photo, "Replace furniture") == [
-        "Wardrobe by the window: Same carcass and doors, only repainted."
+    assert codex_provider._review_room(
+        "codex", photo, photo, "Replace furniture"
+    ).notes == ["Wardrobe by the window: Same carcass and doors, only repainted."]
+
+
+@pytest.mark.parametrize("retry_review_available", [True, False])
+def test_review_keeps_the_first_draft_when_the_retry_fails_clearance_checks(
+    monkeypatch: pytest.MonkeyPatch, retry_review_available: bool
+) -> None:
+    monkeypatch.setenv("ENABLE_CODEX_IMAGEGEN", "1")
+    monkeypatch.setattr("shutil.which", lambda _: "codex")
+    monkeypatch.setattr(codex_provider, "_login_status", lambda _: "ready")
+    original = Image.new("RGB", (64, 48))
+    allowed = Image.new("L", original.size, 255)
+    candidates = iter(
+        (
+            Image.new("RGB", original.size, "red"),
+            Image.new("RGB", original.size, "blue"),
+        )
+    )
+    reviews = iter(
+        (
+            {
+                "defects": ["The sink corner shifted."],
+                "clearance_violations": [],
+                "furniture": [],
+            },
+            {
+                "defects": [],
+                "clearance_violations": ["The worktop enters area 1."],
+                "furniture": [],
+            },
+        )
+    )
+
+    review_count = 0
+
+    def respond(command: list[str], directory: Path) -> str:
+        nonlocal review_count
+        review_count += 1
+        if review_count == 2 and not retry_review_available:
+            raise codex_provider.CodexProviderError("Review timed out.", 504)
+        (directory / "review.json").write_text(dumps(next(reviews)))
+        return ""
+
+    monkeypatch.setattr(codex_provider, "_generate", lambda *args: next(candidates))
+    monkeypatch.setattr(codex_provider, "_run_generation", respond)
+    with pytest.raises(codex_provider.RoomDraftNeedsReview) as error:
+        codex_provider.edit_with_codex(
+            original, allowed, "New kitchen", review_room=True
+        )
+    assert error.value.candidate.getpixel((0, 0)) == (255, 0, 0)
+    assert error.value.notes == [
+        (
+            "A retry crossed a keep-clear area, so this draft was kept."
+            if retry_review_available
+            else "Automatic review was unavailable after correction, so the first draft was kept."
+        ),
+        "The sink corner shifted.",
     ]
+
+
+@pytest.mark.parametrize("retry_output", ["corrupt", "transparent", "invalid_profile"])
+def test_room_redesign_keeps_the_first_draft_when_the_retry_png_is_unusable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retry_output: str
+) -> None:
+    monkeypatch.setenv("ENABLE_CODEX_IMAGEGEN", "1")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr("shutil.which", lambda _: "codex")
+    monkeypatch.setattr(codex_provider, "_login_status", lambda _: "ready")
+    attempts = 0
+
+    def respond(command: list[str], directory: Path) -> str:
+        nonlocal attempts
+        if "review.json" in command:
+            (directory / "review.json").write_text(
+                dumps(
+                    {
+                        "defects": ["The sink corner shifted."],
+                        "clearance_violations": [],
+                        "furniture": [],
+                    }
+                )
+            )
+            return ""
+
+        attempts += 1
+        thread_id = f"12345678-9123-4567-8912-{attempts:012d}"
+        output = tmp_path / "generated_images" / thread_id / "native.png"
+        output.parent.mkdir(parents=True)
+        if attempts == 1:
+            Image.new("RGB", (128, 128), "red").save(output)
+        elif retry_output == "corrupt":
+            output.write_bytes(b"not a PNG")
+        elif retry_output == "transparent":
+            Image.new("RGBA", (128, 128), (0, 0, 255, 0)).save(output)
+        else:
+            Image.new("RGB", (128, 128), "blue").save(output, icc_profile=b"invalid")
+        return "\n".join(
+            [
+                dumps({"type": "thread.started", "thread_id": thread_id}),
+                dumps({"type": "turn.completed"}),
+            ]
+        )
+
+    monkeypatch.setattr(codex_provider, "_run_generation", respond)
+    response = api.room_redesign(
+        local_request(),
+        upload(Image.new("RGB", (64, 48), "white")),
+        dumps({"prompt": "Redesign the kitchen"}),
+    )
+    assert attempts == 2
+    assert "The sink corner shifted." in response.headers["X-Same-Angle-Review"]
+    with Image.open(BytesIO(response.body)) as rendered:
+        assert rendered.getpixel((32, 24)) == (255, 0, 0, 255)
+
+
+@pytest.mark.parametrize("retry", ["worse", "tradeoff", "incomplete", "restored"])
+def test_room_redesign_verifies_physical_junctions_before_accepting_a_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retry: str
+) -> None:
+    monkeypatch.setenv("ENABLE_CODEX_IMAGEGEN", "1")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr("shutil.which", lambda _: "codex")
+    monkeypatch.setattr(codex_provider, "_login_status", lambda _: "ready")
+    attempts: list[tuple[int, str]] = []
+    reviews: list[tuple[int, str]] = []
+    progress = codex_provider.CodexRenderProgress()
+    phases: list[codex_provider.CodexRenderPhase] = []
+    worse_than_first = retry in {"worse", "tradeoff"}
+    kept_note = (
+        "The original jamb is missing."
+        if retry == "tradeoff"
+        else "The jamb sits slightly right of the original."
+    )
+
+    def respond(command: list[str], directory: Path) -> str:
+        phases.append(progress.phase)
+        if "review.json" in command:
+            reviews.append((command.count("-i"), command[-1]))
+            report: dict[str, object] = {
+                "defects": [],
+                "clearance_violations": [],
+                "furniture": [],
+            }
+            if retry != "incomplete":
+                report["architecture"] = [
+                    {
+                        "id": 1,
+                        "status": "missing"
+                        if len(reviews) == 2 and worse_than_first
+                        else "aligned",
+                        "detail": "The wall turn is visible."
+                        if len(reviews) == 1
+                        else "The two walls became one plane.",
+                    },
+                    {
+                        "id": 2,
+                        "status": ("missing" if retry == "tradeoff" else "shifted")
+                        if len(reviews) == 1
+                        else "aligned",
+                        "detail": kept_note
+                        if len(reviews) == 1
+                        else "The jamb aligns.",
+                    },
+                ]
+            (directory / "review.json").write_text(dumps(report))
+            return ""
+
+        attempts.append((command.count("-i"), command[-1]))
+        thread_id = f"12345678-9123-4567-8912-{len(attempts):012d}"
+        output = tmp_path / "generated_images" / thread_id / "native.png"
+        output.parent.mkdir(parents=True)
+        Image.new("RGB", (128, 128), "red" if len(attempts) == 1 else "blue").save(
+            output
+        )
+        return "\n".join(
+            [
+                dumps({"type": "thread.started", "thread_id": thread_id}),
+                dumps({"type": "turn.completed"}),
+            ]
+        )
+
+    monkeypatch.setattr(codex_provider, "_run_generation", respond)
+    plan = {
+        "prompt": "Retile the kitchen and conceal the extractor.",
+        "guides": [
+            {"kind": "fixed", "edge": [[0.01, 0.17], [0.07, 0.18]]},
+            {"kind": "fixed", "edge": [[0.07, 0.18], [0.16, 0.65]]},
+            {"kind": "fixed", "edge": [[0.28, 0.36], [0.295, 0.47]]},
+            {"kind": "direction", "edge": [[0.18, 0.53], [0.295, 0.47]]},
+            {"kind": "direction", "edge": [[0.295, 0.47], [0.42, 0.475]]},
+        ],
+    }
+    response = api.room_redesign(
+        local_request(),
+        upload(Image.new("RGB", (160, 112), "white")),
+        dumps(plan),
+        progress=progress,
+    )
+
+    assert phases == (
+        ["generating", "reviewing"]
+        if retry == "incomplete"
+        else ["generating", "reviewing", "retrying", "reviewing_retry"]
+    )
+    assert progress.phase == "finishing"
+    with Image.open(BytesIO(response.body)) as rendered:
+        pixel = rendered.getpixel((80, 56))
+        assert pixel == ((0, 0, 255, 255) if retry == "restored" else (255, 0, 0, 255))
+    assert [count for count, _ in attempts] == (
+        [4] if retry == "incomplete" else [4, 4]
+    )
+    assert [count for count, _ in reviews] == ([3] if retry == "incomplete" else [3, 3])
+    assert "two wall planes" in attempts[0][1]
+    if worse_than_first:
+        assert kept_note in attempts[1][1]
+        assert "first draft was kept" in response.headers["X-Same-Angle-Review"]
+        assert kept_note in response.headers["X-Same-Angle-Review"]
+    elif retry == "incomplete":
+        assert (
+            "Automatic review was unavailable"
+            in response.headers["X-Same-Angle-Review"]
+        )
+    else:
+        assert "X-Same-Angle-Review" not in response.headers
+
+
+@pytest.mark.parametrize("phase", ["preparing", "generating"])
+def test_room_redesign_releases_the_codex_slot_when_the_client_disconnects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    started = tmp_path / "started"
+    codex_executable(
+        tmp_path,
+        monkeypatch,
+        "from pathlib import Path\n"
+        "import time\n"
+        f"Path({str(started)!r}).touch()\n"
+        "time.sleep(3)\n"
+        "sys.exit(1)\n",
+    )
+    if phase == "preparing":
+        binary = tmp_path / "codex"
+        binary.write_text(
+            f"#!{sys.executable}\nfrom pathlib import Path\nimport time\n"
+            f"Path({str(started)!r}).touch()\ntime.sleep(3)\n"
+        )
+    generation_id = uuid4()
+    png = upload().file.read()
+    multipart = (
+        b'--boundary\r\nContent-Disposition: form-data; name="plan"\r\n\r\n'
+        b'{"prompt":"Furnish this room"}\r\n'
+        b'--boundary\r\nContent-Disposition: form-data; name="generation_id"\r\n\r\n'
+        + str(generation_id).encode()
+        + b"\r\n"
+        b'--boundary\r\nContent-Disposition: form-data; name="photo"; filename="room.png"\r\n'
+        b"Content-Type: image/png\r\n\r\n" + png + b"\r\n--boundary--\r\n"
+    )
+    scope: Scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "scheme": "http",
+        "method": "POST",
+        "path": api.ROOM_REDESIGN_PATH,
+        "root_path": "",
+        "query_string": b"",
+        "headers": [
+            (b"host", b"127.0.0.1:5174"),
+            (b"origin", b"http://127.0.0.1:5174"),
+            (b"content-type", b"multipart/form-data; boundary=boundary"),
+            (b"content-length", str(len(multipart)).encode()),
+        ],
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 5174),
+    }
+    status_request = Request(
+        {
+            **scope,
+            "method": "GET",
+            "headers": [
+                (b"host", b"127.0.0.1:5174"),
+                (b"sec-fetch-site", b"same-origin"),
+            ],
+        }
+    )
+    sent_body = False
+    disconnected_at: float | None = None
+
+    async def receive() -> Message:
+        nonlocal sent_body, disconnected_at
+        if not sent_body:
+            sent_body = True
+            return {"type": "http.request", "body": multipart, "more_body": False}
+        while not started.exists():
+            await asyncio.sleep(0.01)
+        assert codex_provider.generation_lock.locked()
+        active = await api.room_redesign_progress(status_request, generation_id)
+        assert active.status_code == 200
+        assert active.headers["cache-control"] == "no-store"
+        assert loads(bytes(active.body)) == {"phase": phase}
+        disconnected_at = monotonic()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None:
+        pass
+
+    async def request() -> None:
+        await asyncio.wait_for(api.app(scope, receive, send), timeout=5)
+        inactive = await api.room_redesign_progress(status_request, generation_id)
+        assert inactive.status_code == 204
+
+    asyncio.run(request())
+
+    assert disconnected_at is not None, "The request never listened for a disconnect."
+    assert monotonic() - disconnected_at < 1.5
+    assert not codex_provider.generation_lock.locked()

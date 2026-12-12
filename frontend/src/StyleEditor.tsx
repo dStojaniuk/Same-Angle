@@ -22,11 +22,11 @@ type ProviderStatus = "checking" | "configured" | "missing" | "unavailable";
 const providerMessages: Record<ProviderStatus, string> = {
   checking: "Checking generation setup…",
   configured: "Generation sends the photo, mask and prompt to OpenAI.",
-  missing: "Browser generation requires OPENAI_API_KEY on the local backend.",
+  missing: "Set OPENAI_API_KEY on the local server to use this option.",
   unavailable: "The local renderer could not report its generation status.",
 };
 const codexMessages: Record<CodexStatus, string> = {
-  ready: "Uses your signed-in Codex session to send the photo and prompt to OpenAI.",
+  ready: "Sends the photo and instructions to OpenAI through your Codex account.",
   missing: "Install Codex CLI to use your ChatGPT plan.",
   login_required: "Run codex login and choose ChatGPT.",
   unavailable: "The local Codex CLI could not be reached.",
@@ -171,6 +171,7 @@ export function StyleEditor({ active, photo, onBack }: StyleEditorProps) {
       }
 
       output.current = url;
+      setCandidate(null);
       setComparisonUrl(url);
       setSplit(50);
       url = null;
@@ -260,7 +261,7 @@ export function StyleEditor({ active, photo, onBack }: StyleEditorProps) {
           )}
         </section>
 
-        <aside className="editor-panel" aria-label="Style tools">
+        <aside className="editor-panel mask-tools" aria-label="Style tools">
           {comparison ? (
             <>
               <h2>Compare the style edit</h2>
@@ -294,8 +295,8 @@ export function StyleEditor({ active, photo, onBack }: StyleEditorProps) {
               <fieldset className="style-field" disabled={rendering}>
                 <legend>Mask regions</legend>
                 <p id="style-mask-help">
-                  Click to outline an area. Add edit regions for materials and furniture. Add
-                  protected regions over doors and visible wall seams.
+                  Mark at least three points, then choose Add region. Add one area to edit and one
+                  to protect, such as a door or window.
                 </p>
                 <label className="style-field">
                   Region type
@@ -339,7 +340,7 @@ export function StyleEditor({ active, photo, onBack }: StyleEditorProps) {
                   </button>
                 </div>
               </fieldset>
-              <label>
+              <label className="mask-feather">
                 <input
                   type="checkbox"
                   checked={featherEdges}
@@ -348,83 +349,95 @@ export function StyleEditor({ active, photo, onBack }: StyleEditorProps) {
                 />
                 Feather mask edges
               </label>
-              <button
-                type="button"
-                className="primary-button"
-                disabled={!canRender || provider !== "configured"}
-                aria-describedby="generation-status"
-                onClick={() => void arrange({ kind: "generate", provider: "openai" })}
-              >
-                Generate with OpenAI
-              </button>
-              <output id="generation-status">{providerMessages[provider]}</output>
-              {codex && (
-                <>
+              <div className="mask-providers">
+                <button
+                  type="button"
+                  className={provider === "configured" ? "primary-button" : "secondary-button"}
+                  disabled={!canRender || provider !== "configured"}
+                  aria-describedby="generation-status"
+                  onClick={() => void arrange({ kind: "generate", provider: "openai" })}
+                >
+                  Generate with OpenAI
+                </button>
+                <output id="generation-status">{providerMessages[provider]}</output>
+                {codex && (
+                  <>
+                    <button
+                      type="button"
+                      className={codex === "ready" ? "primary-button" : "secondary-button"}
+                      disabled={!canRender || codex !== "ready" || provider === "checking"}
+                      aria-describedby="codex-status"
+                      onClick={() => void arrange({ kind: "generate", provider: "codex" })}
+                    >
+                      Generate with Codex
+                    </button>
+                    <output id="codex-status">{codexMessages[codex]}</output>
+                  </>
+                )}
+                {(provider === "missing" ||
+                  provider === "unavailable" ||
+                  (codex && codex !== "ready")) && (
                   <button
                     type="button"
-                    className="primary-button"
-                    disabled={!canRender || codex !== "ready" || provider === "checking"}
-                    aria-describedby="codex-status"
-                    onClick={() => void arrange({ kind: "generate", provider: "codex" })}
+                    className="text-button"
+                    onClick={() => {
+                      setProvider("checking");
+                      setProviderCheck((count) => count + 1);
+                    }}
                   >
-                    Generate with Codex
+                    Check generation setup again
                   </button>
-                  <output id="codex-status">{codexMessages[codex]}</output>
-                </>
-              )}
-              {(provider === "missing" ||
-                provider === "unavailable" ||
-                (codex && codex !== "ready")) && (
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => {
-                    setProvider("checking");
-                    setProviderCheck((count) => count + 1);
-                  }}
-                >
-                  Check generation setup again
-                </button>
-              )}
-              <fieldset className="style-field" aria-label="Codex CLI files">
-                <legend>Codex CLI</legend>
-                <p>
-                  Use both files with <code>$same-angle-redesign</code>.
-                </p>
-                <button
-                  type="button"
-                  className="secondary-button"
-                  disabled={!canRender || exportingPlan}
-                  onClick={() => void saveStylePlan()}
-                >
-                  Download Codex plan
-                </button>
-                <a
-                  className="secondary-button download-button"
-                  href={photo.url}
-                  download={`${basename}-prepared.${photo.source ? "png" : "webp"}`}
-                >
-                  Download prepared photo
-                </a>
-              </fieldset>
-              <label className="style-field">
-                Import edited photo
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  disabled={rendering}
-                  onChange={(event) => setCandidate(event.currentTarget.files?.[0] ?? null)}
-                />
-                {candidate && <span>{candidate.name}</span>}
-              </label>
-              <button
-                type="button"
-                className="secondary-button"
-                disabled={!canRender || !candidate}
-                onClick={() => candidate && void arrange({ kind: "import", file: candidate })}
-              >
-                Apply masks to imported image
-              </button>
+                )}
+              </div>
+              <details className="studio-details">
+                <summary>
+                  <span>Export for Codex CLI</span>
+                </summary>
+                <div className="studio-detail-body">
+                  <p>
+                    Use both files with <code>$same-angle-redesign</code>.
+                  </p>
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    disabled={!canRender || exportingPlan}
+                    onClick={() => void saveStylePlan()}
+                  >
+                    Download Codex plan
+                  </button>
+                  <a
+                    className="secondary-button download-button"
+                    href={photo.url}
+                    download={`${basename}-prepared.${photo.source ? "png" : "webp"}`}
+                  >
+                    Download prepared photo
+                  </a>
+                </div>
+              </details>
+              <details className="studio-details">
+                <summary>
+                  <span>Use an edited photo</span>
+                </summary>
+                <div className="studio-detail-body">
+                  <label className="style-field">
+                    Import edited photo
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      disabled={rendering}
+                      onChange={(event) => setCandidate(event.currentTarget.files?.[0] ?? null)}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    disabled={!canRender || !candidate}
+                    onClick={() => candidate && void arrange({ kind: "import", file: candidate })}
+                  >
+                    Apply masks to imported image
+                  </button>
+                </div>
+              </details>
               {rendering && (
                 <button type="button" className="text-button" onClick={cancelRender}>
                   Stop waiting

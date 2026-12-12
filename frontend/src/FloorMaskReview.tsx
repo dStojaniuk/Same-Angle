@@ -71,7 +71,7 @@ export function FloorMaskReview({ photo, outline, protection, error, onSave, onB
                 setZoom(zoom / 2);
               }}
             >
-              Zoom mask out
+              Zoom out
             </button>
             <button
               type="button"
@@ -79,7 +79,7 @@ export function FloorMaskReview({ photo, outline, protection, error, onSave, onB
               disabled={zoom === 4}
               onClick={() => setZoom(zoom * 2)}
             >
-              Zoom mask in
+              Zoom in
             </button>
             <button
               type="button"
@@ -88,7 +88,7 @@ export function FloorMaskReview({ photo, outline, protection, error, onSave, onB
               aria-pressed={panning}
               onClick={() => setPanning(!panning)}
             >
-              Pan mask
+              Pan
             </button>
           </div>
         </div>
@@ -118,8 +118,8 @@ export function FloorMaskReview({ photo, outline, protection, error, onSave, onB
           </p>
         )}
         <p id="style-mask-help">
-          Mark a protected area around a threshold, trim or furniture. Orange shows areas that depth
-          suggests protecting.
+          Mark at least three points around trim, a threshold or furniture, then choose Add
+          protected area. Orange shows suggested protection.
         </p>
         <div className="style-field">
           <button
@@ -132,7 +132,7 @@ export function FloorMaskReview({ photo, outline, protection, error, onSave, onB
           </button>
           {message && <output>{message}</output>}
           {hint && (
-            <label>
+            <label className="mask-feather">
               <input
                 type="checkbox"
                 checked={useHint}

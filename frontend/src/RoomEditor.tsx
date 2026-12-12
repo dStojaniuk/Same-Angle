@@ -114,7 +114,7 @@ export function RoomEditor({
   const [movingGeometry, setMovingGeometry] = useState(false);
   const [rendering, setRendering] = useState(false);
   const [renderError, setRenderError] = useState("");
-  const [floorPrompt, setFloorPrompt] = useState("");
+  const [floorPrompt, setFloorPrompt] = useState("Change the floor to light oak");
   const [reviewedMask, setReviewedMask] = useState<{
     outline: Point[];
     protection: FloorProtection;
@@ -738,7 +738,7 @@ export function RoomEditor({
                     onChange={(event) => setFloorPrompt(event.currentTarget.value)}
                   />
                 </label>
-                <p>Light oak · rendered locally on this photo.</p>
+                <p>This local preview supports light oak only.</p>
                 {outline.length >= 3 && (
                   <button
                     type="button"
@@ -829,7 +829,7 @@ export function RoomEditor({
               <p id="outline-help">
                 {modelFloor && outline.length
                   ? "Drag the floor boundary to match the photo. "
-                  : "Click the photo to add points. "}
+                  : "Select points on the photo to outline the floor. "}
                 Use the arrow keys to move a focused point or Delete to remove it.
               </p>
               {renderError && (

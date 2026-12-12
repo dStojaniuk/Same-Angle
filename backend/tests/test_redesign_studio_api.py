@@ -9,6 +9,7 @@ from PIL import Image
 
 from same_angle import api, room_geometry, room_semantics
 from same_angle.codex_provider import CodexRenderProgress, RoomDraftNeedsReview
+from same_angle.redesign_guides import RedesignPlan, structure_guide_image
 
 
 def _request(origin: bytes) -> Request:
@@ -47,6 +48,8 @@ def test_redesign_sends_a_structure_guide_without_a_manual_mask(
         *,
         structure_guide: Image.Image | None = None,
         architecture_guards: object = (),
+        requirements: object = (),
+        fixed_edges: object = (),
         review_room: bool = False,
         plan_layout: bool = False,
         progress: CodexRenderProgress | None = None,
@@ -87,6 +90,8 @@ def test_selected_refinement_keeps_every_pixel_outside_the_area(
         *,
         structure_guide: Image.Image | None = None,
         architecture_guards: object = (),
+        requirements: object = (),
+        fixed_edges: object = (),
         review_room: bool = False,
         plan_layout: bool = False,
         progress: CodexRenderProgress | None = None,
@@ -189,7 +194,7 @@ def test_redesign_returns_a_reviewable_png_with_quality_notes(
     assert bytes(response.body).startswith(b"\x89PNG")
 
 
-def test_manual_guides_replace_estimates_and_distinguish_edges_directions_and_clearance(
+def test_manual_guides_and_remaining_estimates_share_one_overlay(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def edit(
@@ -201,7 +206,7 @@ def test_manual_guides_replace_estimates_and_distinguish_edges_directions_and_cl
         assert allowed.getextrema() == (255, 255)
         guide = options["structure_guide"]
         assert isinstance(guide, Image.Image)
-        assert guide.getpixel((0, 0)) == original.getpixel((0, 0))
+        assert guide.getpixel((0, 0)) == (114, 255, 198)
         assert guide.getpixel((32, 16)) == (56, 206, 241)
         assert guide.getpixel((100, 48)) == (255, 188, 50)
         assert guide.getpixel((95, 34)) == (217, 155, 255)
@@ -230,6 +235,34 @@ def test_manual_guides_replace_estimates_and_distinguish_edges_directions_and_cl
         ),
     )
     assert response.media_type == "image/png"
+
+
+def test_manual_lines_override_conflicting_estimates_on_the_server() -> None:
+    plan = RedesignPlan.model_validate(
+        {
+            "prompt": "Replace the sofa",
+            "guides": [
+                {"kind": "fixed", "edge": [[0.5, 0.2], [0.5, 0.6]]},
+                {"kind": "direction", "edge": [[0.1, 0.3], [0.4, 0.3]]},
+                {"kind": "clearance", "region": [0.7, 0.1, 0.9, 0.9]},
+            ],
+            "edges": [
+                [[0.51, 0.8], [0.51, 0.5]],
+                [[0.1, 0.31], [0.4, 0.31]],
+                [[0.51, 0.85], [0.51, 1]],
+                [[0.1, 0.4], [0.8, 0.4]],
+                [[0.8, 0.2], [0.8, 0.8]],
+            ],
+        }
+    )
+    guide = structure_guide_image(Image.new("RGB", (1001, 801)), plan)
+    assert guide is not None
+    assert guide.getpixel((500, 440)) == (56, 206, 241)
+    assert guide.getpixel((500, 320)) == (56, 206, 241)
+    assert guide.getpixel((510, 440)) == (0, 0, 0)
+    assert guide.getpixel((250, 248)) == (0, 0, 0)
+    for point in [(510, 720), (600, 320), (800, 480)]:
+        assert guide.getpixel(point) == (114, 255, 198)
 
 
 @pytest.mark.parametrize(
@@ -289,3 +322,37 @@ def test_room_analysis_keeps_depth_when_optional_label_runtime_is_missing(
         "surfaces": [],
         "edges": [[[0.0, 0.5], [1.0, 0.5]]],
     }
+
+
+def test_pinned_requirements_reach_generation_and_review(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def edit(
+        original: Image.Image, allowed: Image.Image, prompt: str, **options: object
+    ) -> Image.Image:
+        assert "1. Induction hob\n2. No peninsula" in prompt
+        assert options["requirements"] == ("Induction hob", "No peninsula")
+        return Image.new("RGB", original.size, "teal")
+
+    monkeypatch.setattr(api, "edit_with_codex", edit)
+    api.room_redesign(
+        _request(b"http://127.0.0.1:5173"),
+        _photo(),
+        dumps(
+            {
+                "prompt": "Adjust the counter",
+                "requirements": ["Induction hob", "No peninsula"],
+            }
+        ),
+    )
+
+
+@pytest.mark.parametrize("invalid", [[" "], ["a" * 161], ["floor"] * 13])
+def test_invalid_requirements_are_rejected(invalid: list[str]) -> None:
+    with pytest.raises(HTTPException) as error:
+        api.room_redesign(
+            _request(b"http://127.0.0.1:5173"),
+            _photo(),
+            dumps({"prompt": "paint", "requirements": invalid}),
+        )
+    assert error.value.status_code == 422

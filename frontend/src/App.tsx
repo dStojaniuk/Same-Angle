@@ -174,6 +174,7 @@ export function App() {
         | Pick<SavedProject, "draft">
         | Pick<SavedProject, "variants">
         | Pick<SavedProject, "geometry">
+        | Pick<SavedProject, "requirementsText">
         | Pick<SavedProject, "guides">,
     ) => {
       if (!room.project) return;
@@ -252,7 +253,15 @@ export function App() {
     const floorChanged =
       draft.draft.outline !== room.project.draft.outline ||
       draft.draft.corners !== room.project.draft.corners;
-    if (!(draft.guides?.length || draft.variants?.length || floorChanged)) return true;
+    if (
+      !(
+        draft.requirementsText?.trim() ||
+        draft.guides?.length ||
+        draft.variants?.length ||
+        floorChanged
+      )
+    )
+      return true;
 
     return window.confirm(
       "This project has unsaved changes. Replace it and discard them? Choose Cancel to keep working or save the project.",
@@ -389,9 +398,18 @@ export function App() {
     selectRoom({ photo: sampleRoom });
   }
 
+  function closeProjects() {
+    if (opening && "projectId" in opening) {
+      requestId.current += 1;
+      setOpening(undefined);
+    }
+    setShowProjects(false);
+  }
+
   function toggleProjects() {
-    if (!showProjects) void refreshProjects();
-    setShowProjects(!showProjects);
+    if (showProjects) return closeProjects();
+    void refreshProjects();
+    setShowProjects(true);
   }
 
   function focusHeading(heading: HTMLHeadingElement | null) {
@@ -469,7 +487,14 @@ export function App() {
               </button>
             )}
             {manual && (
-              <button type="button" className="text-button" onClick={() => setManual(false)}>
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => {
+                  closeProjects();
+                  setManual(false);
+                }}
+              >
                 Redesign studio
               </button>
             )}
@@ -516,14 +541,26 @@ export function App() {
         inert={recoveringConflict}
         aria-labelledby="saved-projects-title"
       >
-        <h1 id="saved-projects-title">Projects on this device</h1>
+        <div className="project-list-heading">
+          <h1 id="saved-projects-title">Projects on this device</h1>
+          <button type="button" className="text-button" onClick={closeProjects}>
+            {manual ? "Back to editor" : welcome ? "Back to home" : "Back to room"}
+          </button>
+        </div>
         {projectsUnavailable && <p>Local project storage is unavailable.</p>}
         {projects === null ? (
           projectsUnavailable ? null : (
             <output>Loading projects…</output>
           )
         ) : projects.length === 0 ? (
-          <p>Open a photo to start a project.</p>
+          unsaved ? (
+            <p>
+              Your current room is still a draft. Return to it and choose Save project to keep it in
+              this browser.
+            </p>
+          ) : (
+            <p>Open a photo to start a project.</p>
+          )
         ) : (
           <ul className="project-list">
             {[...projects]
@@ -589,8 +626,8 @@ export function App() {
           <div className="welcome-copy">
             <h1>Redesign your room.</h1>
             <p>
-              Start with a photo. Try different furniture and finishes, then compare each design
-              from the same angle.
+              Try furniture and finishes in your own photo. Slide between the original and each
+              design.
             </p>
             <button
               type="button"
@@ -614,7 +651,7 @@ export function App() {
                 Resume current project
               </button>
             )}
-            <small>JPG or PNG · Up to 25 MiB</small>
+            <small>JPG or PNG up to 25 MiB</small>
           </div>
         </main>
       )}
@@ -631,6 +668,8 @@ export function App() {
           onOpenSavedVersion={saveState === "conflict" ? openSavedVersion : undefined}
           initialGeometry={room.project?.geometry}
           onGeometry={onGeometry}
+          initialRequirements={room.project?.requirementsText}
+          onRequirementsChange={(requirementsText) => updateProject({ requirementsText })}
           initialGuides={room.project?.guides}
           onGuidesChange={onGuidesChange}
           onOpenManual={() => setManual(true)}

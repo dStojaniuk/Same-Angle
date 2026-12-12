@@ -1,3 +1,4 @@
+from math import hypot
 from typing import Annotated, Literal
 
 from PIL import Image, ImageDraw
@@ -27,6 +28,9 @@ type PerspectiveGuide = Annotated[
 
 class RedesignPlan(BaseModel):
     furniture: FurniturePlan | None = None
+    requirements: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=160)]], Field(max_length=12)
+    ] = Field(default_factory=list)
     prompt: Annotated[str, Field(min_length=1, max_length=2000)]
     edges: Annotated[list[tuple[ImagePoint, ImagePoint]], Field(max_length=6)] = Field(
         default_factory=list
@@ -36,6 +40,33 @@ class RedesignPlan(BaseModel):
     )
     refining: bool = False
     region: ImageRegion | None = None
+
+
+def _overlaps_estimate(
+    estimate: tuple[ImagePoint, ImagePoint], line: tuple[ImagePoint, ImagePoint]
+) -> bool:
+    # Match the studio preview in normalized photo coordinates, including reversed lines.
+    (x, y), (end_x, end_y) = line
+    dx, dy = end_x - x, end_y - y
+    length = hypot(dx, dy)
+    (a, b), (c, d) = estimate
+    span = hypot(c - a, d - b)
+    if (
+        not length
+        or not span
+        or abs(dx * (d - b) - dy * (c - a)) > 0.15 * length * span
+    ):
+        return False
+
+    start, end = [((u - x) * dx + (v - y) * dy) / length for u, v in estimate]
+    left = max(0.0, min(start, end))
+    right = min(length, max(start, end))
+    if right <= left:
+        return False
+
+    midpoint = ((left + right) / 2 - start) / (end - start)
+    offset = abs((a + midpoint * (c - a) - x) * dy - (b + midpoint * (d - b) - y) * dx)
+    return offset < 0.025 * length
 
 
 def structure_guide_image(
@@ -55,13 +86,14 @@ def structure_guide_image(
         ]
 
     edges = [item for item in plan.guides if isinstance(item, PerspectiveEdge)]
-    lines = (
-        [
-            (item.edge, (56, 206, 241) if item.kind == "fixed" else (255, 188, 50))
-            for item in edges
-        ]
-        if edges
-        else [(edge, (114, 255, 198)) for edge in plan.edges]
+    lines = [
+        (edge, (114, 255, 198))
+        for edge in plan.edges
+        if not any(_overlaps_estimate(edge, manual.edge) for manual in edges)
+    ]
+    lines.extend(
+        (item.edge, (56, 206, 241) if item.kind == "fixed" else (255, 188, 50))
+        for item in edges
     )
     for item in plan.guides:
         if isinstance(item, ClearanceGuide):

@@ -23,6 +23,7 @@ test("imports a style edit, protecting a door inside the edit area and the pixel
   });
   await page.getByRole("button", { name: "Edit with masks" }).click();
   await page.getByLabel("Style prompt").fill("Use boho materials and a light wood vanity.");
+  await page.getByText("Use an edited photo", { exact: true }).click();
   await page.getByLabel("Import edited photo").setInputFiles({
     name: "synthetic-edit.png",
     mimeType: "image/png",
@@ -83,4 +84,26 @@ test("imports a style edit, protecting a door inside the edit area and the pixel
   expect(pixels.outside).toEqual([72, 51, 39, 255]);
   expect(pixels.door).toEqual(pixels.outside);
   expect(pixels.edit).toEqual([99, 135, 116, 255]);
+
+  await page.getByRole("button", { name: "Back to masks" }).click();
+  await page.getByText("Use an edited photo", { exact: true }).click();
+  await expect(page.getByLabel("Import edited photo")).toHaveValue("");
+  await expect(apply).toBeDisabled();
+});
+
+test("keeps all mask controls inside the viewport with file options open", async ({ page }) => {
+  await page.route("**/api/style-status", (route) =>
+    route.fulfill({ json: { configured: false, codex: "ready" } }),
+  );
+  await page.goto("/editor");
+  await page.getByRole("button", { name: "Edit with masks" }).click();
+  await page.getByText("Export for Codex CLI", { exact: true }).click();
+  await page.getByText("Use an edited photo", { exact: true }).click();
+  for (const width of [320, 390, 840, 1024, 1366]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(page.getByLabel("Import edited photo")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    const panel = page.getByRole("complementary", { name: "Style tools" });
+    expect(await panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  }
 });

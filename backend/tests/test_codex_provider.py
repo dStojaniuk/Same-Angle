@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw
 from starlette.types import Message, Scope
 
 from same_angle import api, codex_provider
+from same_angle.room_review import RoomReview
 
 PLAN = {
     "width": 64,
@@ -319,11 +320,12 @@ def test_room_review_retries_from_original_then_accepts_or_rejects(
         candidate: Image.Image,
         brief: str,
         guards: tuple[object, ...],
-    ) -> codex_provider.RoomReview:
+        requirements: tuple[str, ...],
+    ) -> RoomReview:
         assert source is original and candidate is not original
         assert brief == "Replace my wardrobe"
         defects = [] if second_review_passes and len(prompts) == 2 else [issue]
-        return codex_provider.RoomReview(defects, [])
+        return RoomReview(defects, [])
 
     monkeypatch.setattr(codex_provider, "_generate", generate)
     monkeypatch.setattr(codex_provider, "_review_room", review)
@@ -591,7 +593,9 @@ def test_room_redesign_verifies_physical_junctions_before_accepting_a_render(
             in response.headers["X-Same-Angle-Review"]
         )
     else:
-        assert "X-Same-Angle-Review" not in response.headers
+        # Solid test images have no contrast to independently verify the marked edges.
+        notes = loads(response.headers["X-Same-Angle-Review"])
+        assert len(notes) == 3 and all("no reliable match" in note for note in notes)
 
 
 @pytest.mark.parametrize("phase", ["preparing", "generating"])

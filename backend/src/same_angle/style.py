@@ -54,6 +54,8 @@ def room_edit_prompt(
         if refining
         else "Create a coherent, photoreal room proposal. Choose finishes and movable furniture "
         "that suit the requested direction, room proportions, and clear walking paths. "
+        "When the brief specifies individual items, add only those items. Leave tabletops "
+        "and shelves free of new accessories unless the user requests styling. "
         "Keep existing built-in fixtures unless the request specifically changes them. "
         "A request for entirely new furniture means visibly different pieces. Preserve each "
         "piece's purpose and usable capacity unless the user asks for a different function. "

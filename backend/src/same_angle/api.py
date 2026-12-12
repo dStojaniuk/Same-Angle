@@ -26,6 +26,7 @@ from same_angle.codex_provider import (
     edit_with_codex,
     room_generation_cancellation,
 )
+from same_angle.edge_checks import measure_edges
 from same_angle.floor import (
     FloorGeometryError,
     Matrix,
@@ -165,6 +166,8 @@ async def limit_render_request(
             if request.url.path == STYLE_PATH
             else MAX_WORKING_PNG_BYTES + 2 * MAX_PLAN_BYTES
         )
+        if request.url.path == ROOM_REDESIGN_PATH:
+            limit += 2 * MAX_PLAN_BYTES
         if request.url.path == RENDER_PATH:
             limit += MAX_FLOOR_PROTECTION_BYTES
         if int(length) > limit:
@@ -283,7 +286,7 @@ async def room_redesign_progress(request: Request, generation_id: UUID) -> Respo
 async def render_room_redesign(
     request: Request,
     photo: Annotated[UploadFile, File()],
-    plan: Annotated[str, Form(max_length=MAX_PLAN_BYTES)],
+    plan: Annotated[str, Form(max_length=2 * MAX_PLAN_BYTES)],
     provider: Annotated[Literal["codex", "openai"], Form()] = "codex",
     generation_id: Annotated[UUID | None, Form()] = None,
 ) -> Response:
@@ -333,7 +336,9 @@ def room_redesign(
         raise HTTPException(403, "Open the Same Angle editor on localhost.")
     try:
         approved = RedesignPlan.model_validate_json(plan)
-        if not approved.prompt.strip():
+        if not approved.prompt.strip() or any(
+            not item.strip() for item in approved.requirements
+        ):
             raise ValueError("Empty prompt.")
     except ValueError as error:
         raise HTTPException(422, "Describe the requested room change.") from error
@@ -356,19 +361,28 @@ def room_redesign(
     prompt = room_edit_prompt(
         approved.prompt, refining=approved.refining, furniture=approved.furniture
     )
+    requirements = tuple(item.strip() for item in approved.requirements)
+    if requirements:
+        checklist = "\n".join(f"{i}. {item}" for i, item in enumerate(requirements, 1))
+        prompt = (
+            "Project requirements. Keep each one even when the new brief omits it. "
+            "These take priority over conflicting style suggestions. Respect the edit boundary.\n"
+            f"{checklist}\n\n{prompt}"
+        )
     if approved.guides and not approved.refining:
         prompt = f"{perspective_constraints(approved.guides)}\n\n{prompt}"
     structure_guide = structure_guide_image(source, approved)
     headers = {"Cache-Control": "no-store"}
+    strokes = [
+        GuideStroke(number, guide.kind, guide.edge)
+        for number, guide in enumerate(approved.guides, 1)
+        if isinstance(guide, PerspectiveEdge) and not approved.refining
+    ]
+    fixed_edges = tuple(line for line in strokes if line.kind == "fixed")
+    review_notes: list[str] = []
     try:
         if provider == "codex":
-            guards = find_architecture_guards(
-                [
-                    GuideStroke(number, guide.kind, guide.edge)
-                    for number, guide in enumerate(approved.guides, 1)
-                    if isinstance(guide, PerspectiveEdge) and not approved.refining
-                ]
-            )
+            guards = find_architecture_guards(strokes)
             try:
                 edited = edit_with_codex(
                     source,
@@ -376,6 +390,8 @@ def room_redesign(
                     prompt,
                     structure_guide=structure_guide,
                     architecture_guards=guards,
+                    requirements=requirements,
+                    fixed_edges=fixed_edges,
                     review_room=not approved.refining,
                     plan_layout=not approved.refining
                     and approved.furniture in ("refurnish", "rearrange"),
@@ -383,15 +399,7 @@ def room_redesign(
                 )
             except RoomDraftNeedsReview as draft:
                 edited = draft.candidate
-                # ASCII JSON keeps Unicode review text safe in an HTTP header.
-                notes: list[str] = []
-                for item in draft.notes:
-                    if len(dumps([*notes, item[:400]])) > 4096:
-                        break
-                    notes.append(item[:400])
-                headers["X-Same-Angle-Review"] = dumps(
-                    notes or ["Compare the room details with the original."]
-                )
+                review_notes = draft.notes
         else:
             edited = read_style_image(
                 BytesIO(
@@ -425,6 +433,25 @@ def room_redesign(
             422, "The provider could not return a usable room image."
         ) from error
 
+    if provider == "openai":
+        review_notes.extend(
+            check.note
+            for check in measure_edges(source, result, fixed_edges)
+            if check.shifted or check.offset_px is None
+        )
+    if requirements and provider == "openai" and not approved.refining:
+        review_notes.append(
+            "Requirements were sent but not automatically reviewed. Check them against the design."
+        )
+    if review_notes:
+        # Keep Unicode review text safe and bounded in an HTTP header.
+        notes: list[str] = []
+        for item in review_notes:
+            if len(dumps([*notes, item[:400]])) > 4096:
+                notes.append("More checks need review. Compare with the original.")
+                break
+            notes.append(item[:400])
+        headers["X-Same-Angle-Review"] = dumps(notes)
     with BytesIO() as output:
         result.save(output, format="PNG", icc_profile=source.info.get("icc_profile"))
         return Response(

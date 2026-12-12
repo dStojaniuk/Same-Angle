@@ -7,7 +7,7 @@ dependencies = [
     "pillow==13.0.0",
     "pydantic>=2.14.4",
     "python-multipart>=0.0.34",
-    "uvicorn>=0.54.0",
+    "uvicorn>=0.56.0",
 ]
 
 [project.optional-dependencies]

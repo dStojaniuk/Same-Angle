@@ -132,8 +132,9 @@ test("saves the photo and its analysis on request, reopens offline and deletes b
   await expect(page.locator(".studio-guides line")).toBeVisible();
   const projects = page.getByRole("button", { name: "Saved projects" });
   await projects.click();
-  await expect(page.getByText("Open a photo to start a project.")).toBeVisible();
-  await projects.click();
+  await expect(page.getByText(/Your current room is still a draft/)).toBeVisible();
+  await page.getByRole("button", { name: "Back to room" }).click();
+  await expect(page.locator(".studio-guides line")).toBeVisible();
   await page.getByRole("button", { name: "Save project", exact: true }).click();
   await expect(page.getByText("Saved in this browser")).toBeVisible();
   await page.reload();

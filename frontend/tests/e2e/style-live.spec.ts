@@ -147,6 +147,7 @@ for (const input of [
     await page.getByLabel("Style prompt").fill("Replace the panels with wallpaper.");
     await page.getByRole("checkbox", { name: "Feather mask edges" }).uncheck();
 
+    await page.getByText("Export for Codex CLI", { exact: true }).click();
     const exportPlan = page.getByRole("button", { name: "Download Codex plan" });
     await expect(exportPlan).toBeDisabled();
     await addStyleMasks(page);

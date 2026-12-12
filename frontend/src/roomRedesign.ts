@@ -47,11 +47,11 @@ function isDepthPreview(value: unknown): boolean {
   );
 }
 export const furniturePlans = {
-  preserve: "Keep furniture unchanged",
-  keep: "Refresh existing pieces",
-  replace: "Choose new furniture",
-  rearrange: "Rearrange existing pieces",
-  refurnish: "Replace furniture and change layout",
+  preserve: "Keep as is",
+  keep: "Update finishes",
+  replace: "Replace pieces",
+  rearrange: "Rearrange pieces",
+  refurnish: "Replace and move",
 } as const;
 export const furnitureHelp = {
   preserve: "Keep the same pieces, materials and positions. Change the room around them.",
@@ -202,6 +202,7 @@ export async function redesignRoom(
   options: {
     furniture?: FurniturePlan;
     guides?: RoomGuide[];
+    requirements: string[];
     revision?: { image: Blob; region?: EditRegion };
     onRequest: () => void;
     onProgress: (phase: CodexRenderPhase) => void;
@@ -215,6 +216,7 @@ export async function redesignRoom(
     JSON.stringify({
       prompt,
       edges,
+      requirements: options.requirements,
       guides: revision ? undefined : options.guides,
       furniture: options.furniture,
       refining: Boolean(revision),

@@ -32,8 +32,12 @@ export function RoomComparison({
         draggable={false}
         style={{ clipPath: `inset(0 0 0 ${position}%)` }}
       />
-      <span className="room-image-label room-image-label-start">{baseLabel}</span>
-      <span className="room-image-label room-image-label-end">{designLabel}</span>
+      <div className="room-label-area room-label-start" style={{ width: `${position}%` }}>
+        <span className="room-image-label">{baseLabel}</span>
+      </div>
+      <div className="room-label-area room-label-end" style={{ width: `${100 - position}%` }}>
+        <span className="room-image-label">{designLabel}</span>
+      </div>
       <div className="room-divider" style={{ left: `${position}%` }} aria-hidden="true">
         <span className="room-divider-handle" />
       </div>
@@ -44,7 +48,7 @@ export function RoomComparison({
         max={100}
         value={position}
         aria-label={`Compare ${baseLabel.toLowerCase()} with design`}
-        aria-valuetext={`${position}% ${baseLabel.toLowerCase()}`}
+        aria-valuetext={`${position}% ${baseLabel}, ${100 - position}% ${designLabel}`}
         onChange={(event) => setPosition(event.currentTarget.valueAsNumber)}
         onPointerDown={(event) => {
           if (!event.isPrimary || event.button !== 0) return;

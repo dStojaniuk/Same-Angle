@@ -6,11 +6,14 @@ import {
   type RoomGeometry,
   type RoomGuide,
 } from "./roomRedesign";
+import type { StylePreset } from "./stylePresets";
 
 export type SavedVariant = {
   id: string;
   label: string;
   brief: string;
+  preset?: StylePreset | null;
+  requirements?: string[];
   image: Blob;
   parentId?: string;
   reviewNotes?: string[];
@@ -25,6 +28,7 @@ export type SavedProject = {
   id: string;
   name: string;
   geometry?: RoomGeometry;
+  requirementsText?: string;
   guides?: RoomGuide[];
   original: Blob;
   variants?: SavedVariant[];

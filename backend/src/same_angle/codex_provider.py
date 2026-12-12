@@ -5,7 +5,7 @@ import shutil
 import signal
 import subprocess
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
@@ -17,9 +17,12 @@ from PIL import Image, ImageOps
 
 from same_angle.architecture_guards import (
     ArchitectureGuard,
+    GuideStroke,
     architecture_reference,
     guard_instructions,
 )
+from same_angle.edge_checks import measure_edges
+from same_angle.room_review import ArchitectureIssue, RoomReview, keep_first_reason
 from same_angle.style import (
     STRUCTURE_GUIDE_INSTRUCTIONS,
     frame_has_edit,
@@ -382,37 +385,13 @@ def _plan_layout(executable: str, original: Image.Image, brief: str) -> str:
         return (directory / "layout.txt").read_text().strip()[:4000]
 
 
-@dataclass(frozen=True)
-class ArchitectureIssue:
-    guard_id: int
-    severity: int
-    detail: str
-
-
-@dataclass(frozen=True)
-class RoomReview:
-    defects: list[str]
-    clearance_violations: list[str]
-    architecture_violations: list[ArchitectureIssue] = field(default_factory=list)
-
-    @property
-    def notes(self) -> list[str]:
-        return [issue.detail for issue in self.architecture_violations] + (
-            self.clearance_violations + self.defects
-        )
-
-    @property
-    def architecture_cost(self) -> tuple[int, int]:
-        severities = [issue.severity for issue in self.architecture_violations]
-        return max(severities, default=0), sum(severities)
-
-
 def _review_room(
     executable: str,
     original: Image.Image,
     candidate: Image.Image,
     prompt: str,
     guards: tuple[ArchitectureGuard, ...] = (),
+    requirements: tuple[str, ...] = (),
 ) -> RoomReview:
     with TemporaryDirectory(prefix="same-angle-review-") as workdir:
         directory = Path(workdir)
@@ -435,6 +414,32 @@ def _review_room(
                 },
             },
         }
+        requirement_criteria = ""
+        if requirements:
+            properties["requirements"] = {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "id": {
+                            "type": "integer",
+                            "enum": list(range(1, len(requirements) + 1)),
+                        },
+                        "status": {
+                            "type": "string",
+                            "enum": ["met", "unmet", "uncertain"],
+                        },
+                        "detail": {"type": "string"},
+                    },
+                    "required": ["id", "status", "detail"],
+                },
+            }
+            requirement_criteria = (
+                "Check every numbered project requirement in the brief exactly once. "
+                "Return its id, status and visible evidence. Use uncertain if hidden. "
+                "Do not duplicate these findings in defects. "
+            )
         reference_args: list[str] = []
         architecture_criteria = ""
         if guards:
@@ -512,6 +517,7 @@ def _review_room(
                 *reference_args,
                 "--",
                 "Inspect the first image (original) against the second (proposed edit). "
+                + requirement_criteria
                 + architecture_criteria
                 + "Compare the two full photos as well. "
                 "Check the actual pixels independently. List concrete visible defects with their "
@@ -558,6 +564,32 @@ def _review_room(
         architecture_violations: list[ArchitectureIssue] = []
         try:
             review = json.loads((directory / "review.json").read_text())
+            unmet: dict[int, str] = {}
+            if requirements:
+                remaining = set(range(1, len(requirements) + 1))
+                if not isinstance(review["requirements"], list):
+                    raise ValueError("Invalid requirement checks")
+                for finding in review["requirements"]:
+                    number, verdict, evidence = (
+                        finding["id"],
+                        finding["status"],
+                        finding["detail"],
+                    )
+                    if (
+                        type(number) is not int
+                        or number not in remaining
+                        or verdict not in ("met", "unmet", "uncertain")
+                        or not isinstance(evidence, str)
+                        or not evidence.strip()
+                    ):
+                        raise ValueError("Invalid requirement check")
+                    remaining.remove(number)
+                    if verdict != "met":
+                        unmet[number] = (
+                            f"Requirement {number} ({verdict}), {requirements[number - 1]}: {evidence.strip()}"
+                        )
+                if remaining:
+                    raise ValueError("Missing requirement checks")
             if guards:
                 checks = review["architecture"]
                 if not isinstance(checks, list) or len(checks) != len(guards):
@@ -608,7 +640,7 @@ def _review_room(
             raise CodexProviderError(
                 "Codex could not verify the room details."
             ) from error
-        return RoomReview(defects, clearance_violations, architecture_violations)
+        return RoomReview(defects, clearance_violations, architecture_violations, unmet)
 
 
 def edit_with_codex(
@@ -618,6 +650,8 @@ def edit_with_codex(
     *,
     structure_guide: Image.Image | None = None,
     architecture_guards: tuple[ArchitectureGuard, ...] = (),
+    requirements: tuple[str, ...] = (),
+    fixed_edges: tuple[GuideStroke, ...] = (),
     review_room: bool = False,
     plan_layout: bool = False,
     progress: CodexRenderProgress | None = None,
@@ -663,9 +697,15 @@ def edit_with_codex(
         if not review_room:
             return candidate
         progress.phase = "reviewing"
+        measurements = measure_edges(original, candidate, fixed_edges)
         try:
             first_review = _review_room(
-                executable, original, candidate, prompt, architecture_guards
+                executable,
+                original,
+                candidate,
+                prompt,
+                architecture_guards,
+                requirements,
             )
         except CodexGenerationCancelled:
             raise
@@ -673,11 +713,17 @@ def edit_with_codex(
             raise RoomDraftNeedsReview(
                 candidate,
                 [
-                    "Automatic review was unavailable. Compare the design with the original."
+                    "Automatic review was unavailable. Compare the design with the original.",
+                    *(
+                        edge.note
+                        for edge in measurements
+                        if edge.shifted or edge.offset_px is None
+                    ),
                 ],
             ) from error
-        if first_review.notes:
-            corrections = "\n".join(first_review.notes)
+        first_review.measurements.extend(measurements)
+        if first_review.corrections:
+            corrections = "\n".join(first_review.corrections)
             if first_review.architecture_violations:
                 corrections = (
                     "Repair the architecture discrepancies first. Establish the missing planes "
@@ -701,7 +747,12 @@ def edit_with_codex(
             progress.phase = "reviewing_retry"
             try:
                 revised_review = _review_room(
-                    executable, original, revised, prompt, architecture_guards
+                    executable,
+                    original,
+                    revised,
+                    prompt,
+                    architecture_guards,
+                    requirements,
                 )
             except CodexGenerationCancelled:
                 raise
@@ -713,38 +764,17 @@ def edit_with_codex(
                         *first_review.notes,
                     ],
                 ) from error
-            if (
-                revised_review.clearance_violations
-                and not first_review.clearance_violations
-            ):
-                raise RoomDraftNeedsReview(
-                    candidate,
-                    [
-                        "A retry crossed a keep-clear area, so this draft was kept.",
-                        *first_review.notes,
-                    ],
-                )
-            first_unverified = {
-                issue.guard_id for issue in first_review.architecture_violations
-            }
-            lost_verified_edge = any(
-                issue.guard_id not in first_unverified and issue.severity >= 2
-                for issue in revised_review.architecture_violations
+            revised_review.measurements.extend(
+                measure_edges(original, revised, fixed_edges)
             )
-            if (
-                lost_verified_edge
-                or revised_review.architecture_cost > first_review.architecture_cost
-            ):
-                raise RoomDraftNeedsReview(
-                    candidate,
-                    [
-                        "The retry moved or lost more of the marked architecture, so the first draft was kept.",
-                        *first_review.notes,
-                    ],
-                )
+            reason = keep_first_reason(first_review, revised_review)
+            if reason:
+                raise RoomDraftNeedsReview(candidate, [reason, *first_review.notes])
             if revised_review.notes:
                 raise RoomDraftNeedsReview(revised, revised_review.notes)
             return revised
+        if first_review.notes:
+            raise RoomDraftNeedsReview(candidate, first_review.notes)
         return candidate
     except (OSError, Image.DecompressionBombError) as error:
         raise CodexProviderError("Codex did not produce a readable PNG.") from error

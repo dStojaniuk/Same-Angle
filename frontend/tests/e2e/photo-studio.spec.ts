@@ -23,8 +23,18 @@ test("compares directly on the photo with pointer and keyboard", async ({ page }
   await expect(compare).toHaveValue("25");
   await compare.press("End");
   await expect(compare).toHaveValue("100");
+  const labels = page.locator(".room-image-label:visible");
+  await expect(labels).toHaveText(["Original"]);
   await compare.press("Home");
   await expect(compare).toHaveValue("0");
+  await expect(labels).toHaveText(["Natural textures"]);
+  await expect(compare).toHaveAttribute("aria-valuetext", "0% Original, 100% Natural textures");
+  await page.getByRole("button", { name: "Original", exact: true }).click();
+  await expect(page.getByRole("link", { name: "Download" })).toBeHidden();
+  await expect(page.getByRole("button", { name: "Refine design" })).toBeHidden();
+  await page.getByRole("button", { name: "Design", exact: true }).click();
+  await expect(page.getByRole("link", { name: "Download" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Refine design" })).toBeVisible();
 });
 
 test("refines a selected area, undoes it and reopens the design with its floor draft", async ({
@@ -73,9 +83,9 @@ test("refines a selected area, undoes it and reopens the design with its floor d
   await page.getByLabel("Furniture", { exact: true }).selectOption("replace");
   await page.getByRole("button", { name: "Create design" }).click();
   await expect(page.getByRole("button", { name: "Variant 1" })).toBeVisible();
-  await expect(page.getByText("Compare the sill.")).toBeHidden();
-  await page.getByText("Review notes", { exact: true }).click();
   await expect(page.getByText("Compare the sill.")).toBeVisible();
+  await page.getByText("Review notes", { exact: true }).click();
+  await expect(page.getByText("Compare the sill.")).toBeHidden();
   await expect(page.getByRole("slider")).toBeVisible();
   await expect(page.getByLabel("Compare with")).toHaveCount(0);
   expect(submissions[0]).toContain('"furniture":"replace"');
@@ -155,8 +165,6 @@ test("refines a selected area, undoes it and reopens the design with its floor d
   await page.getByRole("button", { name: /^linear-gamma.png/ }).click();
   await expect(page.getByRole("slider")).toBeVisible();
   await expect(download).toHaveAttribute("href", /^blob:/);
-  await expect(page.getByText("Compare the sill.")).toBeHidden();
-  await page.getByText("Review notes", { exact: true }).click();
   await expect(page.getByText("Compare the sill.")).toBeVisible();
   await page.getByText("Room layout", { exact: true }).click();
   await page.getByRole("button", { name: "Adjust floor outline" }).click();
@@ -218,7 +226,7 @@ test("rechecks the provider and starts a design during stalled room analysis", a
   await expect(page.getByRole("button", { name: "Create design" })).toBeDisabled();
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await expect(page.getByRole("button", { name: "Create design" })).toHaveAccessibleDescription(
-    "Uses your signed-in Codex account to send the photo and brief to OpenAI.",
+    "Sends your photo and instructions to OpenAI through your Codex account.",
   );
   await expect(page.getByRole("button", { name: "Create design" })).toBeEnabled();
   await expect(page.getByText("Reading the room locally…")).toBeVisible();
@@ -248,7 +256,7 @@ test("keeps the previous design when the renderer returns a different size", asy
   const sample = await download.getAttribute("href");
   await page.getByText("Style and furniture", { exact: true }).click();
   await page.getByLabel("Style preset").selectOption({ label: "Japandi" });
-  await expect(page.getByLabel("What would you change?")).toHaveValue(/clay-toned plaster/);
+  await expect(page.getByLabel("Style preset")).toHaveAccessibleDescription(/clay-toned plaster/);
   await page.getByRole("button", { name: "Create design" }).click();
   await expect(page.getByRole("alert")).toHaveText(
     "The rendered PNG does not match the photo dimensions.",
@@ -406,15 +414,16 @@ test("starts local analysis on upload and uses the guides that arrive during pre
   const body = (await renderRequest).postData();
   expect(body).toContain('"edges":[[[0.1,0.1],[0.8,0.1]]]');
   phase = "generating";
-  await expect(progress.getByText("Codex is generating")).toBeVisible();
+  await expect(progress.getByText("Rendering the room")).toBeVisible();
   expect(observedGenerationId).toBeTruthy();
   expect(body).toContain(observedGenerationId);
   phase = "reviewing";
-  await expect(progress.getByText("Codex is reviewing")).toBeVisible();
+  await expect(progress.getByText("Checking the design")).toBeVisible();
   phase = "retrying";
-  await expect(progress.getByText("Codex is retrying")).toBeVisible();
+  await expect(progress.getByText("Creating a second version")).toBeVisible();
+  await expect(progress.getByText(/first draft is kept/i)).toBeVisible();
   phase = "reviewing_retry";
-  await expect(progress.getByText("Reviewing the retry")).toBeVisible();
+  await expect(progress.getByText("Checking the second version")).toBeVisible();
   await page.getByRole("button", { name: "Hide guides" }).click();
   await expect(page.locator(".studio-guides")).toHaveCount(0);
   releaseResult();
@@ -481,6 +490,7 @@ test("keeps a room brief while comparing another variant", async ({ page }) => {
   await page.getByRole("button", { name: "See demo" }).click();
   await page.getByRole("button", { name: "New variant" }).click();
   await page.getByLabel("What would you change?").fill("Keep the olive chair");
+  await expect(page.getByRole("button", { name: "Refine design" })).toBeHidden();
   const gallery = page.locator(".studio-variants");
   await gallery.getByRole("button", { name: "Warm minimal" }).click();
   await gallery.getByRole("button", { name: "Natural textures" }).click();
@@ -508,11 +518,12 @@ test("keeps the user brief when adding a style while generation is unavailable",
   await page.keyboard.press("Tab");
   await expect(ideas).toBeFocused();
   await ideas.selectOption({ label: "Natural boho" });
-  await expect(prompt).toHaveValue(/^Keep the shelves and use terracotta\n\nUse sandy walls/);
+  await expect(ideas).toHaveAccessibleDescription(/^Use sandy walls/);
+  await expect(prompt).toHaveValue("Keep the shelves and use terracotta");
   await ideas.selectOption({ label: "Japandi" });
-  await expect(prompt).toHaveValue(
-    /^Keep the shelves and use terracotta\n\nPair clay-toned plaster/,
-  );
+  await expect(ideas).toHaveAccessibleDescription(/^Pair clay-toned plaster/);
+  await ideas.selectOption({ label: "No preset" });
+  await expect(prompt).toHaveValue("Keep the shelves and use terracotta");
   await expect(page.getByRole("button", { name: "Check renderer again" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Create design" })).toBeDisabled();
 });
@@ -667,7 +678,7 @@ test("uses manual perspective guides for a new design and restores its slider ov
   await clearanceMarker.click({ position: point(0.7, 0.3) });
   await page.getByRole("button", { name: "Finish marking" }).click();
 
-  await expect(automaticLines).toHaveCount(0);
+  await expect(automaticLines).toHaveCount(1);
 
   await page.getByLabel("What would you change?").fill("Install new cabinets");
   const pendingRequest = page.waitForRequest("**/api/room-redesign");
@@ -678,6 +689,12 @@ test("uses manual perspective guides for a new design and restores its slider ov
   }).formData();
   const plan = JSON.parse(String(form.get("plan")));
   expect(plan.refining).toBe(false);
+  expect(plan.edges).toEqual([
+    [
+      [0.1, 0.1],
+      [0.8, 0.1],
+    ],
+  ]);
   expect(plan.guides.map(({ kind }: { kind: string }) => kind)).toEqual([
     "fixed",
     "direction",
@@ -696,13 +713,17 @@ test("uses manual perspective guides for a new design and restores its slider ov
   await expect(slider).toBeVisible();
   await expect(overlay).toHaveCount(0);
   await page.getByRole("checkbox", { name: "Show guides" }).check();
-  await expect(overlay).toHaveCount(2);
+  await expect(overlay).toHaveCount(3);
   await expect(keepClear).toHaveCount(1);
+  const numbers = page.locator(".studio-guide-number");
+  await expect(numbers).toHaveText(["1", "2", "3"]);
+  await expect(numbers.first()).toHaveAttribute("data-kind", "fixed");
   await slider.press("End");
   await expect(slider).toHaveValue("100");
   await page.getByRole("checkbox", { name: "Show guides" }).uncheck();
   await expect(overlay).toHaveCount(0);
   await expect(keepClear).toHaveCount(0);
+  await expect(numbers).toHaveCount(0);
 
   await page.getByRole("button", { name: "Save project", exact: true }).click();
   await expect(page.getByText("Saved in this browser")).toBeVisible();
@@ -712,8 +733,9 @@ test("uses manual perspective guides for a new design and restores its slider ov
   await expect(slider).toBeVisible();
   await expect(overlay).toHaveCount(0);
   await page.getByRole("checkbox", { name: "Show guides" }).check();
-  await expect(overlay).toHaveCount(2);
+  await expect(overlay).toHaveCount(3);
   await expect(keepClear).toHaveCount(1);
+  await expect(numbers).toHaveText(["1", "2", "3"]);
   await page.getByRole("button", { name: "Refine design" }).click();
   await page.getByText("Perspective guides", { exact: true }).click();
   await expect(page.getByRole("button", { name: "Remove last guide" })).toBeDisabled();
@@ -960,4 +982,120 @@ test("previews a nearby edge for one guide and saves the alignment only when acc
   await expect(savedLine).toHaveCount(0);
   await page.getByText("Perspective guides", { exact: true }).click();
   await expect(savedLine).toHaveAttribute("x1", proposed ?? "");
+});
+
+test("keeps pinned requirements across a rewritten brief, refinements and reload", async ({
+  page,
+}) => {
+  await page.route("**/api/room-analysis", (route) =>
+    route.fulfill({ json: { surfaces: [], edges: [] } }),
+  );
+  await page.route("**/api/style-status", (route) =>
+    route.fulfill({ json: { configured: false, codex: "ready" } }),
+  );
+  const plans: string[] = [];
+  await page.route("**/api/room-redesign", (route) => {
+    plans.push(route.request().postData() ?? "");
+    return route.fulfill({ path: result, contentType: "image/png" });
+  });
+  await page.goto("/");
+  await page.getByLabel("Room photo").setInputFiles(result);
+  await page.getByText("Project requirements", { exact: true }).click();
+  const field = page.getByLabel("Keep in every design");
+  await field.fill("Induction hob\nNo peninsula");
+  await page.getByLabel("What would you change?").fill("Paint the kitchen");
+  await page.getByRole("button", { name: "Create design" }).click();
+  await page.getByRole("button", { name: "Save project", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Variant 1" })).toBeVisible();
+  await expect(page.getByText("Saved in this browser")).toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "Saved projects" }).click();
+  await page.getByRole("button", { name: /^linear-gamma.png/ }).click();
+  await page.getByRole("button", { name: "Refine design" }).click();
+  await page.getByText("Project requirements", { exact: true }).click();
+  await expect(field).toHaveValue("Induction hob\nNo peninsula");
+  await page.getByLabel("What should change?").fill("Adjust the corner");
+  await page.getByRole("button", { name: "Apply change" }).click();
+  await page.getByRole("button", { name: "New variant" }).click();
+  await page.getByLabel("What would you change?").fill("Shorter counter");
+  await page.getByRole("button", { name: "Create design" }).click();
+  await expect(page.getByRole("button", { name: "Variant 3" })).toBeVisible();
+  expect(plans).toHaveLength(3);
+  for (const plan of plans)
+    expect(plan).toContain('"requirements":["Induction hob","No peninsula"]');
+});
+
+test("keeps repeated style variants distinguishable in the comparison", async ({ page }) => {
+  await page.route("**/api/style-status", (route) => route.fulfill({ json: { configured: true } }));
+  await page.route("**/api/room-analysis", (route) =>
+    route.fulfill({ json: { surfaces: [], edges: [] } }),
+  );
+  await page.route("**/api/room-redesign", (route) =>
+    route.fulfill({ path: result, contentType: "image/png" }),
+  );
+  await page.goto("/");
+  await page.getByLabel("Room photo").setInputFiles(result);
+  await page.getByText("Style and furniture", { exact: true }).click();
+  await page.getByLabel("Style preset").selectOption({ label: "Modern retro" });
+  const create = page.getByRole("button", { name: "Create design" });
+  await create.click();
+  await page.getByRole("button", { name: "New variant" }).click();
+  await create.click();
+  await expect(page.getByRole("button", { name: "Modern retro 2" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await page.getByRole("button", { name: "Compare", exact: true }).click();
+  await page.getByLabel("Compare with").selectOption({ label: "Modern retro" });
+  await expect(page.locator(".room-image-label:visible")).toHaveText([
+    "Modern retro",
+    "Modern retro 2",
+  ]);
+});
+
+test("keeps a single preset through editing, reload and a refinement", async ({ page }) => {
+  await page.route("**/api/room-analysis", (route) =>
+    route.fulfill({ json: { surfaces: [], edges: [] } }),
+  );
+  await page.route("**/api/style-status", (route) => route.fulfill({ json: { configured: true } }));
+  const plans: string[] = [];
+  await page.route("**/api/room-redesign", (route) => {
+    plans.push(route.request().postData() ?? "");
+    return route.fulfill({ path: result, contentType: "image/png" });
+  });
+  await page.goto("/");
+  await page.getByLabel("Room photo").setInputFiles(result);
+  await page.getByRole("button", { name: "Save project", exact: true }).click();
+  const options = page.getByText("Style and furniture", { exact: true });
+  const preset = page.getByLabel("Style preset");
+  const prompt = page.getByLabel("What would you change?");
+  await options.click();
+  await preset.selectOption({ label: "Modern retro" });
+  await prompt.fill((await prompt.inputValue()) + "\nKeep the oak table");
+  await expect(preset).toHaveValue("Modern retro");
+  await preset.selectOption({ label: "Japandi" });
+  await page.getByRole("button", { name: "Create design" }).click();
+  await page.getByRole("button", { name: "Refine design" }).click();
+  await expect(
+    page.getByRole("button", { name: "Japandi", exact: true }),
+  ).toHaveAccessibleDescription("Keep the oak table");
+  expect(plans[0]).toContain("Keep the oak table");
+  expect(plans[0]).toContain("Pair clay-toned plaster");
+  expect(plans[0]).not.toContain("Pair walnut");
+  await page.getByLabel("What should change?").fill("Add a lamp");
+  await page.getByRole("button", { name: "Apply change" }).click();
+  await expect(page.getByRole("button", { name: "Variant 2" })).toBeVisible();
+  expect(plans[1]).not.toContain("Pair clay-toned plaster");
+  await expect(page.getByText("Saved in this browser")).toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "Saved projects" }).click();
+  await page.getByRole("button", { name: /^linear-gamma.png/ }).click();
+  await page.getByRole("button", { name: "New variant" }).click();
+  await options.click();
+  await expect(preset).toHaveValue("Japandi");
+  await preset.selectOption({ label: "No preset" });
+  await expect(prompt).toHaveValue("Keep the oak table\n\nAdd a lamp");
+  await page.getByRole("button", { name: "Create design" }).click();
+  await expect(page.getByRole("button", { name: "Variant 3" })).toBeVisible();
+  expect(plans[2]).not.toContain("Pair clay-toned plaster");
 });

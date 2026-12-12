@@ -5,6 +5,7 @@ import warmDesign from "./assets/room-warm.webp";
 import { sampleRoom, type RoomPhoto } from "./photo";
 import { RefinementArea } from "./RefinementArea";
 import { RoomComparison } from "./RoomComparison";
+import { alignConnectedGuides, remainingEstimates } from "./roomConstraints";
 import { alignRoomEdge, readGuidePixels } from "./roomGuideAlignment";
 import { RoomGuideMarker, RoomGuideOverlay } from "./RoomGuides";
 import {
@@ -24,6 +25,7 @@ import {
 import { RoomStructure } from "./RoomStructure";
 import type { SavedVariant } from "./savedProjects";
 import { RenderProgress, type RenderPhase } from "./StudioRenderProgress";
+import { designBrief, stylePresets, variantDraft, type StylePreset } from "./stylePresets";
 import { maxStylePrompt, readStyleStatus } from "./styleRender";
 
 type PhotoView = "original" | "compare" | "design" | "structure";
@@ -42,13 +44,37 @@ type GuideEdit = {
   index: number;
   alignment?:
     | { kind: "reading" | "unchanged" | "unavailable" }
-    | { kind: "preview"; edge: RoomEdge };
+    | { kind: "preview"; edge: RoomEdge; guides: RoomGuide[] };
 };
 const guideLabels = {
   fixed: "Fixed edge",
   direction: "Surface direction",
   clearance: "Keep-clear area",
 };
+
+function GuideNumbers({ guides }: { guides: RoomGuide[] }) {
+  return guides.map((guide, index) => {
+    // Stay clear of shared corners and of the comparison slider at the center.
+    const [x, y] =
+      guide.kind === "clearance"
+        ? [(guide.region[0] + guide.region[2]) / 2, guide.region[1]]
+        : guide.edge[0].map((start, axis) => start + (guide.edge[1][axis] - start) / 3);
+    return (
+      <span
+        aria-hidden="true"
+        key={index}
+        className="studio-guide-number"
+        data-kind={guide.kind}
+        style={{
+          left: `clamp(12px, ${x * 100}%, 100% - 12px)`,
+          top: `clamp(12px, ${y * 100}%, 100% - 12px)`,
+        }}
+      >
+        {index + 1}
+      </span>
+    );
+  });
+}
 
 const sampleVariants: DisplayVariant[] = [
   {
@@ -60,7 +86,7 @@ const sampleVariants: DisplayVariant[] = [
   {
     id: "light",
     label: "Natural textures",
-    brief: "Natural oak, linen and sculptural pieces with layered warm neutrals.",
+    brief: "Use an oak coffee table, a linen sofa and an olive armchair.",
     url: sampleDesign,
   },
 ];
@@ -92,53 +118,6 @@ const viewLabels = {
   design: "Design",
   structure: "Room geometry",
 };
-const directions = [
-  [
-    "Warm minimal",
-    "Warm minimal interior with natural oak, linen, soft plaster and subtle warm accents.",
-  ],
-  [
-    "Modern retro",
-    "Modern retro interior with sculptural furniture, walnut, muted olive and warm accent lighting.",
-  ],
-  [
-    "Quiet color",
-    "Add a restrained earthy color palette and layered textiles with well-placed, comfortable furniture.",
-  ],
-  [
-    "Light Scandinavian",
-    "Use warm white walls, pale oak, practical built-in storage and washed linen. Add one muted blue accent and leave the window clear.",
-  ],
-  [
-    "Japandi",
-    "Pair clay-toned plaster with dark wood, simple low furniture and woven fabric. Use one soft paper lamp and keep the circulation open.",
-  ],
-  [
-    "Modern classic",
-    "Combine ivory, fine framed cabinetry and aged brass. Use balanced furniture groupings and retain the architectural details visible in the photo.",
-  ],
-  [
-    "Soft industrial",
-    "Pair matte mineral finishes with warm timber and brushed steel. Expose masonry only where it already exists and keep the room's natural light.",
-  ],
-  [
-    "Natural boho",
-    "Use sandy walls, relaxed linen, a woven shade and a terracotta accent. Choose a few tactile pieces scaled to the room.",
-  ],
-  [
-    "Mediterranean",
-    "Use chalky whites, olive green, earthenware and honey-toned wood. Add a striped textile and retain the existing windows and floor plan.",
-  ],
-  [
-    "Art deco",
-    "Pair deep teal with walnut, fluted glass and a small brushed brass detail. Repeat a curved silhouette in the furniture and lighting.",
-  ],
-  [
-    "Eclectic color",
-    "Build the room around cobalt, russet and cream. Mix a vintage wood piece with contemporary seating and anchor the mix with a graphic rug.",
-  ],
-] as const;
-
 export function PhotoStudio({
   photo,
   headingRef,
@@ -147,6 +126,8 @@ export function PhotoStudio({
   onVariantsChange,
   initialGeometry,
   onGeometry,
+  initialRequirements,
+  onRequirementsChange,
   initialGuides,
   onGuidesChange,
   onOpenManual,
@@ -161,6 +142,8 @@ export function PhotoStudio({
   onVariantsChange: (variants: StudioVariant[]) => void;
   initialGeometry?: RoomGeometry;
   onGeometry: (geometry: RoomGeometry) => void;
+  initialRequirements?: string;
+  onRequirementsChange: (text: string) => void;
   initialGuides?: RoomGuide[];
   onGuidesChange: (guides: RoomGuide[]) => void;
   onOpenManual: () => void;
@@ -183,12 +166,14 @@ export function PhotoStudio({
   const [analysisAttempt, setAnalysisAttempt] = useState(0);
   const [showGuides, setShowGuides] = useState(false);
   const [guidePanelOpen, setGuidePanelOpen] = useState(false);
+  const [requirementsText, setRequirementsText] = useState(initialRequirements ?? "");
   const [guides, setGuides] = useState(initialGuides ?? []);
   const [guideKind, setGuideKind] = useState<GuideKind>();
   const [guideEdit, setGuideEdit] = useState<GuideEdit>();
   const [showComparisonGuides, setShowComparisonGuides] = useState(false);
   const [provider, setProvider] = useState<RoomProvider | null>();
   const [furniture, setFurniture] = useState<FurniturePlan>();
+  const [preset, setPreset] = useState<StylePreset | null>(null);
   const [prompt, setPrompt] = useState("");
   const [region, setRegion] = useState<EditRegion>();
   const [draggingRegion, setDraggingRegion] = useState(false);
@@ -198,7 +183,10 @@ export function PhotoStudio({
   const generation = useRef<AbortController | null>(null);
   const promptInput = useRef<HTMLTextAreaElement>(null);
   const drafts = useRef(
-    new Map<string, { prompt: string; region?: EditRegion; furniture?: FurniturePlan }>(),
+    new Map<
+      string,
+      { prompt: string; preset: StylePreset | null; region?: EditRegion; furniture?: FurniturePlan }
+    >(),
   );
   const focusPrompt = useRef(false);
   const viewBeforeGeometry = useRef<PhotoView>("original");
@@ -209,19 +197,19 @@ export function PhotoStudio({
   const design = variants.find(({ id }) => id === designId);
   const comparison = variants.find(({ id }) => id === comparisonId);
   const designUrl = design?.url ?? "";
-  const selectedStyle = directions.find(
-    ([, brief]) => prompt === brief || prompt.endsWith("\n\n" + brief),
-  );
-  const ownBrief = selectedStyle
-    ? prompt.slice(0, -selectedStyle[1].length).trimEnd()
-    : prompt.trimEnd();
-  const briefPrefix = ownBrief ? ownBrief + "\n\n" : "";
   const refining = composer === "refine";
   const working = Boolean(renderPhase);
-  const briefTooLong = prompt.length > maxStylePrompt;
+  const brief = designBrief(prompt, preset);
+  const briefTooLong = brief.length > maxStylePrompt;
+  const promptLimit = preset ? maxStylePrompt - preset.description.length - 2 : maxStylePrompt;
   const geometry = analysis.kind === "ready" ? analysis.geometry : undefined;
-  const hasMarkedLines = guides.some(({ kind }) => kind !== "clearance");
-  const previewEdges = hasMarkedLines ? [] : (geometry?.edges ?? []);
+  const requirements = requirementsText
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const invalidRequirements =
+    requirements.length > 12 || requirements.some((line) => line.length > 160);
+  const previewEdges = remainingEstimates(geometry?.edges ?? [], guides);
   const hasGeometry = Boolean(geometry?.depthPreview || geometry?.surfaces.length);
   // Older analyses only have projected planes. A null semantic mask means no visible wall.
   const guideSurfaces = geometry?.surfaces.filter(
@@ -343,6 +331,7 @@ export function PhotoStudio({
   function closeComposer() {
     drafts.current.delete(`${designId}:${composer}`);
     setComposer(null);
+    setPreset(null);
     setRegion(undefined);
     setPrompt("");
     setError("");
@@ -354,18 +343,22 @@ export function PhotoStudio({
     setFurniture(draft ? draft.furniture : next === "design" ? design?.furniture : undefined);
     if (draft) {
       setPrompt(draft.prompt);
+      setPreset(draft.preset);
       setRegion(draft.region);
     } else if (next === "design" && design) {
-      const briefs = [design.brief];
+      const history = [design];
       let parentId = design.parentId;
       for (const variant of [...variants].reverse()) {
         if (variant.id === parentId) {
-          briefs.unshift(variant.brief);
+          history.unshift(variant);
           parentId = variant.parentId;
         }
       }
-      setPrompt(briefs.filter(Boolean).join("\n\n"));
+      const inherited = variantDraft(history);
+      setPrompt(inherited.prompt);
+      setPreset(inherited.preset);
     } else {
+      setPreset(null);
       setPrompt("");
     }
     setError("");
@@ -399,8 +392,9 @@ export function PhotoStudio({
     if (
       !provider ||
       generation.current ||
-      !prompt.trim() ||
+      !brief ||
       briefTooLong ||
+      invalidRequirements ||
       draggingRegion ||
       guideKind
     )
@@ -419,22 +413,22 @@ export function PhotoStudio({
           : undefined;
       const usedGuides = !revision && guides.length ? guides : undefined;
       const pending = analysis.kind === "pending" ? analysisRequest.current : null;
-      const renderGeometry =
-        revision || hasMarkedLines
-          ? undefined
-          : pending
-            ? await waitForGeometry(pending.result, controller.signal)
-            : geometry;
+      const renderGeometry = revision
+        ? undefined
+        : pending
+          ? await waitForGeometry(pending.result, controller.signal)
+          : geometry;
       controller.signal.throwIfAborted();
-      const estimatedEdges = renderGeometry?.edges;
+      const estimatedEdges = remainingEstimates(renderGeometry?.edges ?? [], guides);
       const { image: result, reviewNotes } = await redesignRoom(
         photo,
-        prompt.trim(),
+        brief,
         provider,
         estimatedEdges ?? [],
         controller.signal,
         {
           furniture: refining ? undefined : furniture,
+          requirements,
           guides: usedGuides,
           revision: revision && { image: revision, region },
           onRequest: () => setRenderPhase("rendering"),
@@ -457,15 +451,18 @@ export function PhotoStudio({
         throw new Error("The rendered PNG does not match the photo dimensions.");
       }
 
-      const brief = prompt.trim();
+      let label = preset?.name ?? `Variant ${variants.length + 1}`;
+      for (let index = 2; variants.some((item) => item.label === label); index++) {
+        label = `${preset?.name ?? "Variant"} ${index}`;
+      }
       const variant: StudioVariant = {
         id: crypto.randomUUID(),
-        label:
-          directions.find(([, direction]) => direction === brief)?.[0] ??
-          `Variant ${variants.length + 1}`,
+        label,
         ...(refining && design ? { parentId: design.id } : {}),
         furniture: refining ? design?.furniture : furniture,
-        brief,
+        brief: prompt.trim(),
+        preset,
+        requirements,
         image: result,
         reviewNotes: reviewNotes ?? (refining ? design?.reviewNotes : undefined),
         guides: usedGuides,
@@ -557,7 +554,11 @@ export function PhotoStudio({
     let next: GuideEdit["alignment"];
     try {
       const edge = alignRoomEdge(await readGuidePixels(photo.url), editedGuide.edge);
-      next = edge ? { kind: "preview", edge } : { kind: "unchanged" };
+      const proposed = edge && alignConnectedGuides(guides, guideEdit.index, edge);
+      next =
+        edge && proposed && proposed !== guides
+          ? { kind: "preview", edge, guides: proposed }
+          : { kind: "unchanged" };
     } catch {
       next = { kind: "unavailable" };
     }
@@ -578,7 +579,10 @@ export function PhotoStudio({
             designLabel={design?.label ?? "Design"}
           />
           {showOriginalGuides && showComparisonGuides && (
-            <RoomGuideOverlay guides={design?.guides} estimatedEdges={design?.estimatedEdges} />
+            <>
+              <RoomGuideOverlay guides={design?.guides} estimatedEdges={design?.estimatedEdges} />
+              {design?.guides && <GuideNumbers guides={design.guides} />}
+            </>
           )}
         </>
       );
@@ -622,7 +626,11 @@ export function PhotoStudio({
         )}
         {view === "original" && guidePanelOpen && (
           <RoomGuideOverlay
-            guides={guides}
+            guides={
+              guideEdit && alignment?.kind === "preview"
+                ? alignment.guides.map((item, i) => (i === guideEdit.index ? guides[i] : item))
+                : guides
+            }
             selectedIndex={guideEdit?.index}
             alignedEdge={alignment?.kind === "preview" ? alignment.edge : undefined}
           />
@@ -702,7 +710,11 @@ export function PhotoStudio({
           {(design || view === "structure") && (
             <div className="studio-toolbar">
               <strong className="current-variant">
-                {view === "structure" ? "Original room in 3D" : design?.label}
+                {view === "structure"
+                  ? "Original room in 3D"
+                  : view === "original"
+                    ? "Original photo"
+                    : design?.label}
               </strong>
               <fieldset className="studio-views" aria-label="Room view">
                 {views.map((item) => (
@@ -771,9 +783,9 @@ export function PhotoStudio({
                 )}
               </div>
             )}
-            {design && view !== "structure" && !guideKind && (
+            {design && !region && (view === "compare" || view === "design") && (
               <div className="studio-result-actions">
-                {!refining && (
+                {!composer && (
                   <button
                     type="button"
                     className="studio-quiet"
@@ -792,14 +804,40 @@ export function PhotoStudio({
               </div>
             )}
           </div>
+          {design?.requirements?.length && (view === "design" || view === "compare") ? (
+            <details
+              className="studio-details studio-review-notes"
+              key={"requirements-" + design.id}
+            >
+              <summary>
+                <span>Requirements used for this design</span>
+              </summary>
+              <div className="studio-detail-body">
+                {design.parentId && (
+                  <p>Refinements skip automatic review. Check these requirements on the photo.</p>
+                )}
+                <ul>
+                  {design.requirements.map((item, index) => (
+                    <li key={index}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            </details>
+          ) : null}
           {design?.reviewNotes?.length && (view === "design" || view === "compare") ? (
-            <details className="studio-details studio-review-notes" key={design.id}>
+            <details
+              className="studio-details studio-review-notes"
+              key={design.id}
+              open={!design.parentId}
+            >
               <summary>
                 <span>Review notes</span>
                 <span className="geometry-status">
-                  {design.reviewNotes.length === 1
-                    ? "1 note"
-                    : `${design.reviewNotes.length} notes`}
+                  {design.parentId
+                    ? "Earlier draft"
+                    : design.reviewNotes.length === 1
+                      ? "1 note"
+                      : `${design.reviewNotes.length} notes`}
                 </span>
               </summary>
               <div className="studio-detail-body">
@@ -817,222 +855,227 @@ export function PhotoStudio({
               </div>
             </details>
           ) : null}
-          <details
-            className="studio-details"
-            onToggle={({ currentTarget }) => {
-              setGuidePanelOpen(currentTarget.open);
-              if (!currentTarget.open) {
-                setGuideKind(undefined);
-                setGuideEdit(undefined);
-              }
-            }}
-          >
-            <summary>
-              <span>Perspective guides</span>
-              {guides.length > 0 && <span className="geometry-status">{guides.length} marked</span>}
-            </summary>
-            <div className="studio-detail-body">
-              {!guideKind && (
-                <p>
-                  Mark two points on the original. Use fixed edges for openings and corners, surface
-                  directions for alignment, and keep-clear areas for passages. Nearby line endpoints
-                  snap together.
-                </p>
-              )}
-              <div className="studio-detail-actions">
-                {!(guideKind && guideEdit) && (
-                  <>
+          <div className="studio-photo-tools" hidden={Boolean(region)}>
+            <details
+              className="studio-details"
+              onToggle={({ currentTarget }) => {
+                setGuidePanelOpen(currentTarget.open);
+                if (!currentTarget.open) {
+                  setGuideKind(undefined);
+                  setGuideEdit(undefined);
+                }
+              }}
+            >
+              <summary>
+                <span>Perspective guides</span>
+                {guides.length > 0 && (
+                  <span className="geometry-status">{guides.length} marked</span>
+                )}
+              </summary>
+              <div className="studio-detail-body">
+                {!guideKind && (
+                  <p>
+                    Choose a tool, then mark two points on the original. Trace a fixed edge along a
+                    door or corner, follow the direction of a surface or mark a passage to keep
+                    clear.
+                  </p>
+                )}
+                <div className="studio-detail-actions">
+                  {!(guideKind && guideEdit) && (
+                    <>
+                      <button
+                        className="secondary-button"
+                        type="button"
+                        aria-pressed={guideKind === "fixed"}
+                        disabled={!canMarkGuides}
+                        onClick={() => startMarking("fixed")}
+                      >
+                        Mark fixed edges
+                      </button>
+                      <button
+                        className="secondary-button"
+                        type="button"
+                        aria-pressed={guideKind === "direction"}
+                        disabled={!canMarkGuides}
+                        onClick={() => startMarking("direction")}
+                      >
+                        Mark surface directions
+                      </button>
+                      <button
+                        className="secondary-button"
+                        type="button"
+                        aria-pressed={guideKind === "clearance"}
+                        disabled={!canMarkGuides}
+                        onClick={() => startMarking("clearance")}
+                      >
+                        Mark keep-clear area
+                      </button>
+                    </>
+                  )}
+                  {guideKind && (
                     <button
                       className="secondary-button"
                       type="button"
-                      aria-pressed={guideKind === "fixed"}
-                      disabled={!canMarkGuides}
-                      onClick={() => startMarking("fixed")}
+                      onClick={() => setGuideKind(undefined)}
                     >
-                      Mark fixed edges
+                      Finish marking
                     </button>
+                  )}
+                  {guides.length > 0 && !guideKind && (
                     <button
-                      className="secondary-button"
+                      className="studio-quiet"
                       type="button"
-                      aria-pressed={guideKind === "direction"}
-                      disabled={!canMarkGuides}
-                      onClick={() => startMarking("direction")}
-                    >
-                      Mark surface directions
-                    </button>
-                    <button
-                      className="secondary-button"
-                      type="button"
-                      aria-pressed={guideKind === "clearance"}
-                      disabled={!canMarkGuides}
-                      onClick={() => startMarking("clearance")}
-                    >
-                      Mark keep-clear area
-                    </button>
-                  </>
-                )}
-                {guideKind && (
-                  <button
-                    className="secondary-button"
-                    type="button"
-                    onClick={() => setGuideKind(undefined)}
-                  >
-                    Finish marking
-                  </button>
-                )}
-                {guides.length > 0 && !guideKind && (
-                  <button
-                    className="studio-quiet"
-                    type="button"
-                    disabled={!canEditGuides}
-                    onClick={() => {
-                      setGuideEdit(undefined);
-                      updateGuides(guides.slice(0, -1));
-                    }}
-                  >
-                    Remove last guide
-                  </button>
-                )}
-              </div>
-              {guides.length > 0 && !guideKind && (
-                <div className="studio-guide-adjustment">
-                  <div className="studio-detail-actions">
-                    <label htmlFor="guide-to-adjust">Guide to adjust</label>
-                    <select
-                      id="guide-to-adjust"
-                      value={guideEdit?.index ?? ""}
                       disabled={!canEditGuides}
-                      onChange={(event) => {
-                        const value = event.currentTarget.value;
-                        setGuideEdit(value === "" ? undefined : { index: Number(value) });
-                        setView("original");
+                      onClick={() => {
+                        setGuideEdit(undefined);
+                        updateGuides(guides.slice(0, -1));
                       }}
                     >
-                      <option value="">Choose a guide</option>
-                      {guides.map(({ kind }, index) => (
-                        <option key={index} value={index}>
-                          {guideLabels[kind]} {index + 1}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  {editedGuide && (
+                      Remove last guide
+                    </button>
+                  )}
+                </div>
+                {guides.length > 0 && !guideKind && (
+                  <div className="studio-guide-adjustment">
                     <div className="studio-detail-actions">
-                      {alignment?.kind === "preview" && editedGuide.kind !== "clearance" ? (
-                        <>
-                          <button
-                            type="button"
-                            className="secondary-button"
-                            disabled={!canEditGuides}
-                            onClick={() =>
-                              replaceSelectedGuide({ kind: editedGuide.kind, edge: alignment.edge })
-                            }
-                          >
-                            Use aligned line
-                          </button>
+                      <label htmlFor="guide-to-adjust">Guide to adjust</label>
+                      <select
+                        id="guide-to-adjust"
+                        value={guideEdit?.index ?? ""}
+                        disabled={!canEditGuides}
+                        onChange={(event) => {
+                          const value = event.currentTarget.value;
+                          setGuideEdit(value === "" ? undefined : { index: Number(value) });
+                          setView("original");
+                        }}
+                      >
+                        <option value="">Choose a guide</option>
+                        {guides.map(({ kind }, index) => (
+                          <option key={index} value={index}>
+                            {guideLabels[kind]} {index + 1}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {editedGuide && (
+                      <div className="studio-detail-actions">
+                        {alignment?.kind === "preview" && editedGuide.kind !== "clearance" ? (
+                          <>
+                            <button
+                              type="button"
+                              className="secondary-button"
+                              disabled={!canEditGuides}
+                              onClick={() => {
+                                updateGuides(alignment.guides);
+                                setGuideEdit({ index: guideEdit.index });
+                              }}
+                            >
+                              Use aligned line
+                            </button>
+                            <button
+                              type="button"
+                              className="studio-quiet"
+                              onClick={() => setGuideEdit({ index: guideEdit.index })}
+                            >
+                              Discard preview
+                            </button>
+                          </>
+                        ) : (
+                          editedGuide.kind !== "clearance" && (
+                            <button
+                              type="button"
+                              className="secondary-button"
+                              disabled={!canEditGuides || alignment?.kind === "reading"}
+                              onClick={() => void suggestAlignment()}
+                            >
+                              Suggest alignment
+                            </button>
+                          )
+                        )}
+                        {alignment?.kind !== "preview" && (
                           <button
                             type="button"
                             className="studio-quiet"
-                            onClick={() => setGuideEdit({ index: guideEdit.index })}
+                            disabled={!canEditGuides}
+                            onClick={() => {
+                              setGuideEdit({ index: guideEdit.index });
+                              setView("original");
+                              setGuideKind(editedGuide.kind);
+                              stage.current?.scrollIntoView({ block: "start" });
+                            }}
                           >
-                            Discard preview
+                            Redraw selected guide
                           </button>
-                        </>
-                      ) : (
-                        editedGuide.kind !== "clearance" && (
-                          <button
-                            type="button"
-                            className="secondary-button"
-                            disabled={!canEditGuides || alignment?.kind === "reading"}
-                            onClick={() => void suggestAlignment()}
-                          >
-                            Suggest alignment
-                          </button>
-                        )
-                      )}
-                      {alignment?.kind !== "preview" && (
-                        <button
-                          type="button"
-                          className="studio-quiet"
-                          disabled={!canEditGuides}
-                          onClick={() => {
-                            setGuideEdit({ index: guideEdit.index });
-                            setView("original");
-                            setGuideKind(editedGuide.kind);
-                            stage.current?.scrollIntoView({ block: "start" });
-                          }}
-                        >
-                          Redraw selected guide
-                        </button>
-                      )}
-                    </div>
-                  )}
-                  {alignment && (
-                    <output>
-                      {alignment.kind === "reading"
-                        ? "Reading the photo…"
-                        : alignment.kind === "preview"
-                          ? "Dashed line is current. Solid line is proposed."
-                          : alignment.kind === "unchanged"
-                            ? "No clearer edge found nearby."
-                            : "Could not read the original photo."}
-                    </output>
-                  )}
-                </div>
-              )}
-            </div>
-          </details>
-          <details className="studio-details">
-            <summary>
-              <span>Room layout</span>
-            </summary>
-            <div className="studio-detail-body">
-              <output className="geometry-status">{geometryStatus}</output>
-              {analysis.kind === "failed" && <p className="studio-error">{analysis.message}</p>}
-              <div className="studio-detail-actions">
-                {hasGuides && (
-                  <button
-                    className="studio-quiet"
-                    type="button"
-                    aria-pressed={guidesVisible}
-                    disabled={Boolean(region || guideKind)}
-                    onClick={toggleGuides}
-                  >
-                    {view !== "original"
-                      ? "View original with guides"
-                      : guidesVisible
-                        ? "Hide guides"
-                        : "Show guides"}
-                  </button>
+                        )}
+                      </div>
+                    )}
+                    {alignment && (
+                      <output>
+                        {alignment.kind === "reading"
+                          ? "Reading the photo…"
+                          : alignment.kind === "preview"
+                            ? "Dashed line is current. Solid line is proposed."
+                            : alignment.kind === "unchanged"
+                              ? "No clearer edge found nearby."
+                              : "Could not read the original photo."}
+                      </output>
+                    )}
+                  </div>
                 )}
-                {analysis.kind === "failed" && (
-                  <button className="studio-quiet" type="button" onClick={retryAnalysis}>
-                    Retry analysis
-                  </button>
-                )}
-                {hasGeometry && (
-                  <button
-                    className="secondary-button"
-                    type="button"
-                    aria-pressed={view === "structure"}
-                    disabled={Boolean(region || guideKind)}
-                    onClick={() => {
-                      if (view === "structure") setView(viewBeforeGeometry.current);
-                      else {
-                        viewBeforeGeometry.current = view;
-                        setView("structure");
-                      }
-                    }}
-                  >
-                    {view === "structure" ? "Back to photo" : "Explore in 3D"}
-                  </button>
-                )}
-                <button className="secondary-button" type="button" onClick={onOpenManual}>
-                  Adjust floor outline
-                </button>
               </div>
-            </div>
-          </details>
+            </details>
+            <details className="studio-details">
+              <summary>
+                <span>Room layout</span>
+              </summary>
+              <div className="studio-detail-body">
+                <output className="geometry-status">{geometryStatus}</output>
+                {analysis.kind === "failed" && <p className="studio-error">{analysis.message}</p>}
+                <div className="studio-detail-actions">
+                  {hasGuides && (
+                    <button
+                      className="studio-quiet"
+                      type="button"
+                      aria-pressed={guidesVisible}
+                      disabled={Boolean(region || guideKind)}
+                      onClick={toggleGuides}
+                    >
+                      {view !== "original"
+                        ? "View original with guides"
+                        : guidesVisible
+                          ? "Hide guides"
+                          : "Show guides"}
+                    </button>
+                  )}
+                  {analysis.kind === "failed" && (
+                    <button className="studio-quiet" type="button" onClick={retryAnalysis}>
+                      Retry analysis
+                    </button>
+                  )}
+                  {hasGeometry && (
+                    <button
+                      className="secondary-button"
+                      type="button"
+                      aria-pressed={view === "structure"}
+                      disabled={Boolean(region || guideKind)}
+                      onClick={() => {
+                        if (view === "structure") setView(viewBeforeGeometry.current);
+                        else {
+                          viewBeforeGeometry.current = view;
+                          setView("structure");
+                        }
+                      }}
+                    >
+                      {view === "structure" ? "Back to photo" : "Explore in 3D"}
+                    </button>
+                  )}
+                  <button className="secondary-button" type="button" onClick={onOpenManual}>
+                    Adjust floor outline
+                  </button>
+                </div>
+              </div>
+            </details>
+          </div>
         </section>
         <aside
           className="studio-sidebar"
@@ -1040,21 +1083,17 @@ export function PhotoStudio({
         >
           {composer && (
             <form className="studio-form" onSubmit={(event) => void submit(event)}>
-              {!working && (
+              {!working && design && (
                 <div className="studio-composer-heading">
-                  <h2>
-                    {refining ? "Refine a detail" : design ? "New variant" : "Design your room"}
-                  </h2>
-                  {design && (
-                    <button type="button" className="studio-quiet" onClick={closeComposer}>
-                      Cancel
-                    </button>
-                  )}
+                  <h2>{refining ? "Refine a detail" : "New variant"}</h2>
+                  <button type="button" className="studio-quiet" onClick={closeComposer}>
+                    Cancel
+                  </button>
                 </div>
               )}
               {renderPhase && <RenderProgress phase={renderPhase} onStop={stopWaiting} />}
               <div className="studio-compose-fields" hidden={working}>
-                <label htmlFor="room-direction">
+                <label htmlFor="room-direction" className={design ? undefined : "first-direction"}>
                   {refining ? "What should change?" : "What would you change?"}
                 </label>
                 <textarea
@@ -1064,8 +1103,8 @@ export function PhotoStudio({
                   onChange={(event) => setPrompt(event.currentTarget.value)}
                   placeholder={
                     refining
-                      ? "For example, change only the armchair fabric to olive linen."
-                      : "For example, keep my sofa and make room for a desk by the window."
+                      ? "Change just the armchair fabric to olive linen."
+                      : "Keep my sofa and add a desk by the window."
                   }
                   maxLength={maxStylePrompt}
                   aria-describedby={briefTooLong ? "room-direction-limit" : undefined}
@@ -1074,7 +1113,7 @@ export function PhotoStudio({
                 />
                 {briefTooLong && (
                   <p className="studio-error" id="room-direction-limit">
-                    Shorten this brief to {maxStylePrompt.toLocaleString("en-US")} characters before
+                    Shorten this brief to {promptLimit.toLocaleString("en-US")} characters before
                     generating.
                   </p>
                 )}
@@ -1082,31 +1121,38 @@ export function PhotoStudio({
                   <details className="studio-details studio-style-options">
                     <summary>
                       <span>Style and furniture</span>
-                      {furniture && (
-                        <span className="geometry-status">{furniturePlans[furniture]}</span>
+                      {(preset || furniture) && (
+                        <span className="geometry-status">
+                          {[preset?.name, furniture && furniturePlans[furniture]]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
                       )}
                     </summary>
                     <div className="studio-detail-body style-picker">
                       <label htmlFor="room-style">Style preset</label>
                       <select
                         id="room-style"
-                        value={selectedStyle?.[1] ?? ""}
-                        onChange={(event) => setPrompt(briefPrefix + event.currentTarget.value)}
+                        value={preset?.name ?? ""}
+                        onChange={(event) => {
+                          const name = event.currentTarget.value;
+                          setPreset(stylePresets.find((style) => style.name === name) ?? null);
+                        }}
+                        aria-describedby={preset ? "style-description" : undefined}
                         disabled={working}
                       >
-                        <option value="" disabled>
-                          Explore room styles
-                        </option>
-                        {directions.map(([label, brief]) => (
+                        <option value="">No preset</option>
+                        {stylePresets.map((style) => (
                           <option
-                            key={label}
-                            value={brief}
-                            disabled={briefPrefix.length + brief.length > maxStylePrompt}
+                            key={style.name}
+                            value={style.name}
+                            disabled={designBrief(prompt, style).length > maxStylePrompt}
                           >
-                            {label}
+                            {style.name}
                           </option>
                         ))}
                       </select>
+                      {preset && <small id="style-description">{preset.description}</small>}
                       <label htmlFor="room-furniture">Furniture</label>
                       <select
                         id="room-furniture"
@@ -1126,7 +1172,7 @@ export function PhotoStudio({
                             setFurniture(choice);
                         }}
                       >
-                        <option value="">Follow my description</option>
+                        <option value="">Use description</option>
                         {Object.entries(furniturePlans).map(([value, label]) => (
                           <option key={value} value={value}>
                             {label}
@@ -1136,10 +1182,42 @@ export function PhotoStudio({
                       <small id="furniture-help">
                         {furniture
                           ? furnitureHelp[furniture]
-                          : "Use your brief to say what to keep, replace or move."}
+                          : "Specify any exceptions in your description."}
                       </small>
                     </div>
                   </details>
+                )}
+                <details className="studio-details studio-style-options">
+                  <summary>
+                    <span>Project requirements</span>
+                    {requirements.length > 0 && (
+                      <span className="geometry-status">{requirements.length} pinned</span>
+                    )}
+                  </summary>
+                  <div className="studio-detail-body">
+                    <label htmlFor="room-requirements">Keep in every design</label>
+                    <textarea
+                      id="room-requirements"
+                      rows={3}
+                      value={requirementsText}
+                      placeholder={"Keep the window clear\nKeep the oak floor"}
+                      aria-describedby="requirement-help"
+                      disabled={working}
+                      onChange={(event) => {
+                        setRequirementsText(event.currentTarget.value);
+                        onRequirementsChange(event.currentTarget.value);
+                      }}
+                    />
+                    <small id="requirement-help">
+                      One per line. These apply to all new variants and refinements. Check each
+                      result against the list.
+                    </small>
+                  </div>
+                </details>
+                {invalidRequirements && (
+                  <p className="studio-error" role="alert">
+                    Use up to 12 requirements of 160 characters each.
+                  </p>
                 )}
                 {refining && (
                   <button
@@ -1152,13 +1230,15 @@ export function PhotoStudio({
                   </button>
                 )}
               </div>
-              {provider !== undefined && !working && (
+              {!working && (
                 <small className="studio-provider" id="generation-provider">
-                  {provider === "codex"
-                    ? "Uses your signed-in Codex account to send the photo and brief to OpenAI."
-                    : provider === "openai"
-                      ? "Sends the photo and brief to OpenAI using the configured API key."
-                      : "Image generation is currently unavailable."}
+                  {provider === undefined
+                    ? "Checking whether rendering is available…"
+                    : provider === "codex"
+                      ? "Sends your photo and instructions to OpenAI through your Codex account."
+                      : provider === "openai"
+                        ? "Sends the photo and brief to OpenAI using the configured API key."
+                        : "Rendering is unavailable. You can keep editing. We’ll check again automatically."}
                 </small>
               )}
               {error && (
@@ -1170,12 +1250,13 @@ export function PhotoStudio({
                 <div className="studio-action-dock">
                   <button
                     className="primary-button studio-generate"
-                    aria-describedby={provider !== undefined ? "generation-provider" : undefined}
+                    aria-describedby="generation-provider"
                     type="submit"
                     disabled={
                       !provider ||
-                      !prompt.trim() ||
+                      !brief ||
                       briefTooLong ||
+                      invalidRequirements ||
                       draggingRegion ||
                       Boolean(guideKind)
                     }
@@ -1186,22 +1267,20 @@ export function PhotoStudio({
               )}
             </form>
           )}
-          {!composer && (
-            <div className="studio-action-dock">
-              <button
-                className={
-                  provider === null ? "secondary-button studio-new" : "primary-button studio-new"
-                }
-                type="button"
-                onClick={() => openComposer("design")}
-              >
-                <span className="action-plus" aria-hidden="true" /> New variant
-              </button>
-            </div>
-          )}
           {variants.length > 0 && (
             <div className="studio-variant-heading">
               <h2>Variants</h2>
+              {!composer && (
+                <button
+                  className={
+                    provider === null ? "secondary-button studio-new" : "primary-button studio-new"
+                  }
+                  type="button"
+                  onClick={() => openComposer("design")}
+                >
+                  <span className="action-plus" aria-hidden="true" /> New variant
+                </button>
+              )}
             </div>
           )}
           {variants.length > 0 && (
@@ -1212,12 +1291,16 @@ export function PhotoStudio({
                     className="studio-variant"
                     type="button"
                     aria-label={variant.label}
+                    aria-describedby={
+                      variant.image && variant.brief ? `variant-brief-${variant.id}` : undefined
+                    }
                     aria-pressed={variant.id === designId}
                     disabled={working}
                     onClick={() => {
                       if (composer)
                         drafts.current.set(`${designId}:${composer}`, {
                           prompt,
+                          preset,
                           region,
                           furniture,
                         });
@@ -1230,10 +1313,17 @@ export function PhotoStudio({
                     <img src={variant.url} alt="" loading="lazy" />
                     <span>
                       <strong>{variant.label}</strong>
-                      {variant.furniture && (
-                        <span>Furniture brief: {furniturePlans[variant.furniture]}</span>
-                      )}
+                      {variant.furniture && <span>{furniturePlans[variant.furniture]}</span>}
                       {variant.parentId && <span>Refinement</span>}
+                      {variant.image && variant.brief && (
+                        <span
+                          id={`variant-brief-${variant.id}`}
+                          className="variant-brief"
+                          title={variant.brief}
+                        >
+                          {variant.brief}
+                        </span>
+                      )}
                     </span>
                   </button>
                 </li>

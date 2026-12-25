@@ -34,6 +34,10 @@ Run `bun run test` from `frontend/` for the unit tests. They use Playwright's te
 
 From `frontend/`, run `bunx playwright install chromium` once, then `bun run test:e2e`. Playwright starts Vite on port 4182 and the Python renderer on port 8765. It checks the editor with synthetic images. To run alongside another checkout, choose two free ports, for example `E2E_STUDIO_PORT=4183 E2E_RENDERER_PORT=8769 bun run test:e2e`.
 
+### Additional CI checks
+
+GitHub Actions also runs the browser tests and exercises optional room geometry and floor vision with synthetic fixtures. Run `uv run --locked --extra floor-vision pytest -q tests/test_floor_vision.py tests/test_room_geometry.py` from `backend/` to include these tests locally. The standard check skips modules that require missing optional dependencies.
+
 ### VS Code
 
 After installing the Bun dependencies, run `uv sync --locked` from `backend/` to create `backend/.venv`. Open the repository root in VS Code and install the recommended Oxc, Ruff, and Python extensions. If the editor already has a different interpreter selected, use **Python: Select Interpreter** and choose the environment in `backend/.venv`.

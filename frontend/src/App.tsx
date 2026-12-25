@@ -253,14 +253,12 @@ export function App() {
     const floorChanged =
       draft.draft.outline !== room.project.draft.outline ||
       draft.draft.corners !== room.project.draft.corners;
-    if (
-      !(
-        draft.requirementsText?.trim() ||
-        draft.guides?.length ||
-        draft.variants?.length ||
-        floorChanged
-      )
-    )
+    if (!(
+      draft.requirementsText?.trim() ||
+      draft.guides?.length ||
+      draft.variants?.length ||
+      floorChanged
+    ))
       return true;
 
     return window.confirm(

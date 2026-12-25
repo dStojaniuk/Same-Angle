@@ -5,22 +5,22 @@ updates:
     schedule:
       interval: weekly
     groups:
-      bun-patches:
+      bun-maintenance:
         patterns: ["*"]
-        update-types: ["patch"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: uv
     directory: /backend
     schedule:
       interval: weekly
     groups:
-      uv-patches:
+      uv-maintenance:
         patterns: ["*"]
-        update-types: ["patch"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
     groups:
-      actions-patches:
+      actions-maintenance:
         patterns: ["*"]
-        update-types: ["patch"]
+        update-types: ["minor", "patch"]
